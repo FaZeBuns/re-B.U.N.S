@@ -81,48 +81,6 @@ public static class InputNames
     }
 }
 
-/// <summary>
-/// Hides the Windows cursor system-wide while the virtual pad owns the mouse.
-/// Swallowing WM_MOUSEMOVE only freezes the pointer; it stays drawn in the middle of the
-/// Remote Play / cloud window. We swap every system cursor for a transparent one and put
-/// the user's cursor scheme back with SPI_SETCURSORS.
-/// </summary>
-public static class CursorHider
-{
-    static readonly uint[] Ids = { 32512, 32513, 32514, 32515, 32516, 32640, 32641, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651 };
-    static int _hidden;
-
-    static CursorHider()
-    {
-        // Never leave the user with an invisible cursor if the app exits or crashes while locked.
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => Show();
-        AppDomain.CurrentDomain.UnhandledException += (_, _) => Show();
-    }
-
-    public static void Hide()
-    {
-        if (Interlocked.Exchange(ref _hidden, 1) == 1) return;
-        int w = Native.GetSystemMetrics(13), h = Native.GetSystemMetrics(14); // SM_CXCURSOR / SM_CYCURSOR
-        if (w <= 0) w = 32;
-        if (h <= 0) h = 32;
-        int bytes = ((w + 15) / 16) * 2 * h;
-        var and = new byte[bytes]; Array.Fill(and, (byte)0xFF);
-        var xor = new byte[bytes];
-        foreach (var id in Ids)
-        {
-            // SetSystemCursor takes ownership of (and destroys) the handle, so each id needs its own.
-            var cur = Native.CreateCursor(IntPtr.Zero, 0, 0, w, h, and, xor);
-            if (cur != IntPtr.Zero) Native.SetSystemCursor(cur, id);
-        }
-    }
-
-    public static void Show()
-    {
-        if (Interlocked.Exchange(ref _hidden, 0) == 0) return;
-        Native.SystemParametersInfo(Native.SPI_SETCURSORS, 0, IntPtr.Zero, 0);
-    }
-}
-
 public struct PadSnapshot
 {
     public uint ButtonsMask;
@@ -272,6 +230,7 @@ public sealed class Engine : IDisposable
         _stop = true;
         _tickThread?.Join(500);
         SetLocked(false);
+        Native.RestoreSystemCursors();
         Running = false;
         try { _xboxPad?.Disconnect(); } catch { }
         try { _ds4Pad?.Disconnect(); } catch { }
@@ -303,6 +262,7 @@ public sealed class Engine : IDisposable
         }
         else
         {
+            Native.SetSystemCursorHidden(false);
             if (_savedCursorPos.X > 0 || _savedCursorPos.Y > 0)
                 Native.SetCursorPos(_savedCursorPos.X, _savedCursorPos.Y);
         }
@@ -311,6 +271,7 @@ public sealed class Engine : IDisposable
         Array.Clear(_down);
         Array.Clear(_isDoubleTapHold);
         Locked = v;
+        Native.SetSystemCursorHidden(Active);
         StateChanged?.Invoke();
     }
 
@@ -530,7 +491,6 @@ public sealed class Engine : IDisposable
                 double lt = 0, rt = 0, lx = 0, ly = 0, rx = 0, ry = 0;
 
                 bool active = Active;
-                if (active) CursorHider.Hide(); else CursorHider.Show();
                 _down[InputNames.WheelUp] = _rawDown[InputNames.WheelUp] = tick < _wheelUpUntil;
                 _down[InputNames.WheelDown] = _rawDown[InputNames.WheelDown] = tick < _wheelDownUntil;
 
@@ -673,7 +633,6 @@ public sealed class Engine : IDisposable
         finally
         {
             Submit(0, 0, 0, 0, 0, 0, 0);
-            CursorHider.Show();
             Native.timeEndPeriod(1);
         }
     }
@@ -833,6 +792,7 @@ public sealed class Engine : IDisposable
         {
             ProcessOk = ok;
             if (!ok) Array.Clear(_down);
+            Native.SetSystemCursorHidden(Active);
             StateChanged?.Invoke();
         }
     }
@@ -840,7 +800,7 @@ public sealed class Engine : IDisposable
     public void Dispose()
     {
         Stop();
-        CursorHider.Show();
+        Native.RestoreSystemCursors();
         if (_hookThreadId != 0) Native.PostThreadMessage(_hookThreadId, Native.WM_QUIT, IntPtr.Zero, IntPtr.Zero);
         _client?.Dispose();
     }
