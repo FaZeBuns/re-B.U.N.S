@@ -248,8 +248,10 @@ public sealed class Engine : IDisposable
         if (v)
         {
             Native.GetCursorPos(out _savedCursorPos);
-            int cx = (int)System.Windows.SystemParameters.PrimaryScreenWidth / 2;
-            int cy = (int)System.Windows.SystemParameters.PrimaryScreenHeight / 2;
+            // Physical pixels: the app is PerMonitorV2 DPI-aware, so WPF's SystemParameters (DIPs)
+            // would put the "center" up-left of the real middle on 125%/150% scaled displays.
+            int cx = Native.GetSystemMetrics(0) / 2; // SM_CXSCREEN
+            int cy = Native.GetSystemMetrics(1) / 2; // SM_CYSCREEN
             if (cx <= 0) cx = 960;
             if (cy <= 0) cy = 540;
             _centerPt = new Native.POINT { X = cx, Y = cy };
@@ -494,13 +496,25 @@ public sealed class Engine : IDisposable
 
                 if (active)
                 {
+                    var overridden = ScenarioOverrides(binds, CurrentScenario);
                     for (int i = 0; i < binds.Length; i++)
                     {
                         var (code, b) = binds[i];
-                        if (!string.IsNullOrEmpty(b.Scenario) &&
+                        bool isGlobal = string.IsNullOrEmpty(b.Scenario) || b.Scenario.Equals("All", StringComparison.OrdinalIgnoreCase);
+                        // A key bound in the current scenario (e.g. W = gas in Vehicles) overrides its "All"
+                        // binding (W = walk), instead of pressing both controller inputs at once.
+                        if ((isGlobal && overridden[code]) ||
+                            !string.IsNullOrEmpty(b.Scenario) &&
                             !b.Scenario.Equals("All", StringComparison.OrdinalIgnoreCase) &&
                             !b.Scenario.Equals(CurrentScenario, StringComparison.OrdinalIgnoreCase))
+                        {
+                            // Keep inactive-scenario binds in sync so pressing F1-F4 doesn't replay
+                            // presses that happened while that scenario was off (phantom taps/toggles).
+                            _lastPress[i] = _pressCount[code];
+                            _lastTap[i] = _tapCount[code];
+                            _lastDoubleTap[i] = _doubleTapCount[code];
                             continue;
+                        }
 
                         bool newEdge = false;
                         bool heldSignal = false;
@@ -621,6 +635,23 @@ public sealed class Engine : IDisposable
             Submit(0, 0, 0, 0, 0, 0, 0);
             Native.timeEndPeriod(1);
         }
+    }
+
+    CBind[] _ovBinds;
+    string _ovScenario;
+    bool[] _ovCodes = new bool[InputNames.Max];
+
+    /// <summary>Codes that have at least one binding specific to <paramref name="scenario"/> (cached per binds/scenario).</summary>
+    bool[] ScenarioOverrides(CBind[] binds, string scenario)
+    {
+        if (ReferenceEquals(binds, _ovBinds) && string.Equals(scenario, _ovScenario, StringComparison.OrdinalIgnoreCase))
+            return _ovCodes;
+        var codes = new bool[InputNames.Max];
+        foreach (var (code, b) in binds)
+            if (!string.IsNullOrEmpty(b.Scenario) && b.Scenario.Equals(scenario, StringComparison.OrdinalIgnoreCase))
+                codes[code] = true;
+        _ovCodes = codes; _ovBinds = binds; _ovScenario = scenario;
+        return codes;
     }
 
     static void Circle(ref double x, ref double y)
