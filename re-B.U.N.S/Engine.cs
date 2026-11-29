@@ -133,6 +133,7 @@ public sealed class Engine : IDisposable
     Native.POINT _centerPt;
     Native.POINT _lastPt;
     volatile bool _isResettingCursor;
+    bool _aimSwitchedFromOnFoot;
     public string CurrentScenario { get; set; } = "On Foot";
 
     Thread _hookThread, _tickThread;
@@ -248,12 +249,32 @@ public sealed class Engine : IDisposable
         if (v)
         {
             Native.GetCursorPos(out _savedCursorPos);
-            // Physical pixels: the app is PerMonitorV2 DPI-aware, so WPF's SystemParameters (DIPs)
-            // would put the "center" up-left of the real middle on 125%/150% scaled displays.
-            int cx = Native.GetSystemMetrics(0) / 2; // SM_CXSCREEN
-            int cy = Native.GetSystemMetrics(1) / 2; // SM_CYSCREEN
-            if (cx <= 0) cx = 960;
-            if (cy <= 0) cy = 540;
+            // Physical pixels: the app is PerMonitorV2 DPI-aware, so Screen.Bounds & GetSystemMetrics
+            // give exact physical coordinates on 125%/150% scaled and multi-monitor displays.
+            int cx = 960, cy = 540;
+            try
+            {
+                var screens = System.Windows.Forms.Screen.AllScreens;
+                int monIdx = AppSettings.Instance.LockMonitorIndex;
+                System.Drawing.Rectangle bounds;
+                if (monIdx >= 0 && monIdx < screens.Length)
+                    bounds = screens[monIdx].Bounds;
+                else if (screens.Length > 0)
+                    bounds = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(_savedCursorPos.X, _savedCursorPos.Y)).Bounds;
+                else
+                    bounds = new System.Drawing.Rectangle(0, 0, Native.GetSystemMetrics(0), Native.GetSystemMetrics(1));
+
+                if (bounds.Width > 0 && bounds.Height > 0)
+                {
+                    cx = bounds.Left + bounds.Width / 2;
+                    cy = bounds.Top + bounds.Height / 2;
+                }
+            }
+            catch
+            {
+                int w = Native.GetSystemMetrics(0), h = Native.GetSystemMetrics(1);
+                if (w > 0 && h > 0) { cx = w / 2; cy = h / 2; }
+            }
             _centerPt = new Native.POINT { X = cx, Y = cy };
             _lastPt = _centerPt;
             _anchor = _centerPt;
@@ -359,10 +380,25 @@ public sealed class Engine : IDisposable
         // Quick Scenario Switcher hotkeys: F1 (On Foot), F2 (Vehicles), F3 (Melee), F4 (Aiming)
         if (Active && isDown)
         {
-            if (code == 0x70) { CurrentScenario = "On Foot"; StateChanged?.Invoke(); return (IntPtr)1; }
-            if (code == 0x71) { CurrentScenario = "Land / Water Vehicles"; StateChanged?.Invoke(); return (IntPtr)1; }
-            if (code == 0x72) { CurrentScenario = "Melee"; StateChanged?.Invoke(); return (IntPtr)1; }
-            if (code == 0x73) { CurrentScenario = "Aiming"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == 0x70) { _aimSwitchedFromOnFoot = false; CurrentScenario = "On Foot"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == 0x71) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Land / Water Vehicles"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == 0x72) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Melee"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == 0x73) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Aiming"; StateChanged?.Invoke(); return (IntPtr)1; }
+
+            // Optional: Auto-toggle On Foot <-> Vehicles when tapping F (Enter / Exit Vehicle)
+            if (code == 0x46 && !_down[code] && AppSettings.Instance.AutoSwitchVehicleOnF)
+            {
+                if (CurrentScenario.Equals("On Foot", StringComparison.OrdinalIgnoreCase))
+                {
+                    CurrentScenario = "Land / Water Vehicles";
+                    StateChanged?.Invoke();
+                }
+                else if (CurrentScenario.Equals("Land / Water Vehicles", StringComparison.OrdinalIgnoreCase))
+                {
+                    CurrentScenario = "On Foot";
+                    StateChanged?.Invoke();
+                }
+            }
         }
 
         if (!isDown && _swallowedDown[code])
@@ -421,12 +457,26 @@ public sealed class Engine : IDisposable
 
         if (down == false && _swallowedDown[code])
         {
+            if (code == 2 && _aimSwitchedFromOnFoot)
+            {
+                _aimSwitchedFromOnFoot = false;
+                CurrentScenario = "On Foot";
+                StateChanged?.Invoke();
+            }
             _swallowedDown[code] = false;
             RecordKeyUp(code);
             return (IntPtr)1;
         }
 
         if (!Active) return Native.CallNextHookEx(_msHook, n, w, l);
+
+        if (code == 2 && down == true && AppSettings.Instance.AutoSwitchAimOnRightClick &&
+            CurrentScenario.Equals("On Foot", StringComparison.OrdinalIgnoreCase))
+        {
+            _aimSwitchedFromOnFoot = true;
+            CurrentScenario = "Aiming";
+            StateChanged?.Invoke();
+        }
 
         if (msg == Native.WM_MOUSEMOVE)
         {

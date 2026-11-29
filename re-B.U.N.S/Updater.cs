@@ -21,6 +21,9 @@ public class AppSettings
     public bool ShowLayoutPickerOnStartup { get; set; } = false;
     public string LastSelectedProfile { get; set; } = "";
     public ControllerType ControllerType { get; set; } = ControllerType.Xbox;
+    public int LockMonitorIndex { get; set; } = -1; // -1 = Auto (active monitor with cursor), 0..N = specific monitor
+    public bool AutoSwitchVehicleOnF { get; set; } = false;
+    public bool AutoSwitchAimOnRightClick { get; set; } = false;
 
     static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),

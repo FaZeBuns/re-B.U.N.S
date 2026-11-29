@@ -1575,6 +1575,52 @@ public partial class MainWindow : Window
         AddCheck(c1, "Block unmapped keyboard keys from reaching the game while locked", p.BlockUnmappedKeys, v => p.BlockUnmappedKeys = v);
         AddCheck(c1, "Auto-pause remapping when none of the target processes below is focused", p.OnlyWhenProcessFocused, v => p.OnlyWhenProcessFocused = v);
 
+        // Monitor Lock Selector (multi-monitor & DPI-aware physical pixel centering)
+        c1.Children.Add(new TextBlock
+        {
+            Text = "Mouse Lock Monitor (which display the hidden cursor locks onto)",
+            FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 10, 0, 4)
+        });
+        var monCombo = new ComboBox { Width = 380, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8) };
+        var monItems = new List<string> { "Auto — Active Monitor (wherever your game / cursor is)" };
+        try
+        {
+            var screens = System.Windows.Forms.Screen.AllScreens;
+            for (int i = 0; i < screens.Length; i++)
+            {
+                var sc = screens[i];
+                string prim = sc.Primary ? " (Primary)" : "";
+                monItems.Add($"Monitor {i + 1} — {sc.Bounds.Width}×{sc.Bounds.Height}{prim}");
+            }
+        }
+        catch { }
+        monCombo.ItemsSource = monItems;
+        int curMonIdx = AppSettings.Instance.LockMonitorIndex;
+        monCombo.SelectedIndex = (curMonIdx >= 0 && curMonIdx + 1 < monItems.Count) ? curMonIdx + 1 : 0;
+        monCombo.SelectionChanged += (_, _) =>
+        {
+            AppSettings.Instance.LockMonitorIndex = monCombo.SelectedIndex - 1;
+            AppSettings.Instance.Save();
+        };
+        c1.Children.Add(monCombo);
+
+        // Scenario Auto-Switching Options
+        c1.Children.Add(new TextBlock
+        {
+            Text = "Scenario Switching (F1 = On Foot · F2 = Vehicles · F3 = Melee · F4 = Aiming)",
+            FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 6, 0, 4)
+        });
+        AddCheck(c1, "Auto-toggle On Foot ↔ Vehicles when pressing [F] (Enter / Exit Vehicle)", AppSettings.Instance.AutoSwitchVehicleOnF, v =>
+        {
+            AppSettings.Instance.AutoSwitchVehicleOnF = v;
+            AppSettings.Instance.Save();
+        });
+        AddCheck(c1, "Auto-switch to Aiming scenario while holding Right-Click (On Foot only)", AppSettings.Instance.AutoSwitchAimOnRightClick, v =>
+        {
+            AppSettings.Instance.AutoSwitchAimOnRightClick = v;
+            AppSettings.Instance.Save();
+        });
+
         var procHdr = new DockPanel { Margin = new Thickness(0, 8, 0, 4) };
         var runningCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Right };
         void RefreshRunningProcs()
