@@ -1091,7 +1091,7 @@ public partial class MainWindow : Window
         if (_cur == null) return;
         foreach (var cap in _kbCaps)
         {
-            if (cap.Input is "LWin" or "RWin")
+            if (cap.Input is "LWin" or "RWin" or "Oemtilde")
             {
                 cap.MapText.Text = "LOCK";
                 cap.MapText.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x57));
@@ -1115,9 +1115,9 @@ public partial class MainWindow : Window
         if (_cur == null || string.IsNullOrEmpty(_selKeyInput)) return;
 
         KbSelTitle.Text = InputNames.Pretty(_selKeyInput);
-        if (_selKeyInput is "LWin" or "RWin")
+        if (_selKeyInput is "LWin" or "RWin" or "Oemtilde")
         {
-            KbSelSub.Text = "Windows Key is reserved as the global Lock / Unlock toggle while the virtual controller is running.";
+            KbSelSub.Text = "Windows Key and Backtick (`) are reserved as the global Lock / Unlock toggle while the virtual controller is running.";
             return;
         }
 

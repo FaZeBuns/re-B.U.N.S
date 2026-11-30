@@ -360,8 +360,8 @@ public sealed class Engine : IDisposable
             return Native.CallNextHookEx(_kbHook, n, w, l);
         }
 
-        // Windows key or Backtick (`) = Pause / Play virtual pad controls (swallowed while running so it doesn't open Start Menu or steal focus from play.xbox.com!)
-        if (Running && ProcessOk && (code == 0x5B || code == 0x5C || code == 0xC0))
+        // Windows key or Backtick (` / scanCode 0x29 under Esc on all keyboard layouts) = Pause / Play virtual pad controls
+        if (Running && ProcessOk && (code == 0x5B || code == 0x5C || code == 0xC0 || k.scanCode == 0x29))
         {
             var mode = _profile?.UnlockMode ?? UnlockMode.Toggle;
             if (isDown && !_winHeld)
