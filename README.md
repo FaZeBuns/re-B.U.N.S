@@ -8,21 +8,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7-windows">
+  <a href="https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7.1-windows">
     <img src="assets/download-windows.svg" alt="Download for Windows" width="410" />
   </a>
   &nbsp;&nbsp;
-  <a href="https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7-mac">
+  <a href="https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7.1-mac">
     <img src="assets/download-mac-v2.svg" alt="Download for macOS" width="410" />
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7-windows">
+  <a href="https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7.1-windows">
     <img src="https://img.shields.io/badge/Windows-re--BUNS.exe-00a2ed?logo=windows&style=for-the-badge" alt="Windows Download" />
   </a>
   &nbsp;
-  <a href="https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7-mac">
+  <a href="https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7.1-mac">
     <img src="https://img.shields.io/badge/macOS-re--B.U.N.S--macOS.zip-3ddc97?logo=apple&style=for-the-badge" alt="macOS Download" />
   </a>
   &nbsp;
@@ -38,12 +38,12 @@
 ## 🚀 Downloads & Quick Start
 
 ### 🪟 Windows Setup (3 Steps)
-1. Download **[`re-BUNS.exe`](https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7-windows)** (via the Windows button above).
+1. Download **[`re-BUNS.exe`](https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7.1-windows)** (via the Windows button above).
 2. Double-click **`re-BUNS.exe`** (single standalone file — if ViGEmBus driver is needed, it installs automatically with 1 click).
 3. Pick your language, choose your GTA 6 Control Scheme preset, toggle **Xbox** or **PlayStation** anytime, and click **`▶ START VIRTUAL PAD`**.
 
 ### 🍏 macOS Setup (3 Steps)
-1. Download **[`re-B.U.N.S-macOS.zip`](https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7-mac)** (via the macOS button above).
+1. Download **[`re-B.U.N.S-macOS.zip`](https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7.1-mac)** (via the macOS button above).
 2. Extract the zip and drag **`re-B.U.N.S.app`** into your **`/Applications`** folder.
 3. Open **System Settings → Privacy & Security → Accessibility** and enable **`re-B.U.N.S`**.
 4. Click **`▶ START VIRTUAL PAD`**, then launch your game or click **`🌐 Launch Cloud`**!
@@ -80,7 +80,7 @@
 
 | Platform | Hotkey | Action |
 | :--- | :--- | :--- |
-| **Windows** | **`Windows Key`** | **Pause / Play Virtual Pad** (unlocks cursor to switch windows; does NOT open Start menu or unfocus `play.xbox.com`) |
+| **Windows** | **`Windows Key`** or **`` ` ``** | **Pause / Play Virtual Pad** (locks/unlocks cursor without opening Start menu or unfocusing `play.xbox.com`) |
 | **Windows** | **`F1` / `F2` / `F3` / `F4`** | **Switch Scenario** (`On Foot` / `Vehicles` / `Melee` / `Aiming`) |
 | **macOS** | **`⌘ Command`** | **Pause / Play Virtual Pad** (unlocks cursor to manage macOS apps/tabs) |
 | **Windows** | **`Ctrl + Alt + Delete`** | **Emergency Stop** (disconnects the virtual controller immediately) |

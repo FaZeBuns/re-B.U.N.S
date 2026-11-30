@@ -413,8 +413,8 @@ public sealed class MacEngine : IDisposable
                 return cgEvent;
             }
 
-            // Command key (⌘) = Pause / Play AND pass through to macOS
-            if (Running && code == 0x5B)
+            // Command key (⌘) or Backtick (`) = Pause / Play virtual pad controls
+            if (Running && (code == 0x5B || code == 0xC0))
             {
                 var mode = _profile?.UnlockMode ?? UnlockMode.Toggle;
                 if (isDown && !_cmdHeld)

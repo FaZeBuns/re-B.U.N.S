@@ -78,7 +78,9 @@ public static class Updater
         Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0);
 
     public static string CurrentVersionString =>
-        $"v{CurrentVersion.Major}.{CurrentVersion.Minor}.{Math.Max(0, CurrentVersion.Build)}";
+        CurrentVersion.Revision > 0
+            ? $"v{CurrentVersion.Major}.{CurrentVersion.Minor}.{Math.Max(0, CurrentVersion.Build)}.{CurrentVersion.Revision}"
+            : $"v{CurrentVersion.Major}.{CurrentVersion.Minor}.{Math.Max(0, CurrentVersion.Build)}";
 
     /// <summary>Resolves a GitHub token if explicitly provided, or empty string for standard anonymous public access.</summary>
     public static string ResolveGitHubToken()
@@ -134,8 +136,9 @@ public static class Updater
             var root = doc.RootElement;
 
             string tag = root.TryGetProperty("tag_name", out var tn) ? tn.GetString() ?? "" : "";
-            var remoteVer = ParseVersionTag(tag);
-            var localVer = new Version(CurrentVersion.Major, CurrentVersion.Minor, Math.Max(0, CurrentVersion.Build));
+            var rawRemote = ParseVersionTag(tag);
+            var remoteVer = new Version(rawRemote.Major, rawRemote.Minor, Math.Max(0, rawRemote.Build), Math.Max(0, rawRemote.Revision));
+            var localVer = new Version(CurrentVersion.Major, CurrentVersion.Minor, Math.Max(0, CurrentVersion.Build), Math.Max(0, CurrentVersion.Revision));
 
             var info = new ReleaseInfo
             {

@@ -1566,7 +1566,7 @@ public partial class MainWindow : Window
         c1.Children.Add(new TextBlock { Text = "Windows Key Lock / Unlock Behavior", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 0, 0, 4) });
         var um = new ComboBox
         {
-            ItemsSource = new[] { "Toggle Mode — Tap [Windows Key] to Lock / Unlock", "Hold Mode — Hold [Windows Key] to temporarily Unlock" },
+            ItemsSource = new[] { "Toggle Mode — Tap [Windows Key] or [`] to Lock / Unlock", "Hold Mode — Hold [Windows Key] or [`] to temporarily Unlock" },
             SelectedIndex = (int)p.UnlockMode, Width = 380, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8)
         };
         um.SelectionChanged += (_, _) => p.UnlockMode = (UnlockMode)um.SelectedIndex;
