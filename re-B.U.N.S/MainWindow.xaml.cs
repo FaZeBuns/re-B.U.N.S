@@ -1753,18 +1753,56 @@ public partial class MainWindow : Window
         }
         static void AddSlider(StackPanel parent, string t, double min, double max, double v, Action<double> set)
         {
+            static string Fmt(double x) => x.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
             var lbl = new TextBlock
             {
-                Text = $"{t}: {v:0.##}",
+                Text = t,
                 Foreground = Brushes.White,
                 FontWeight = FontWeights.SemiBold,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 6, 0, 2),
+                VerticalAlignment = VerticalAlignment.Bottom,
                 FontSize = 12.5
             };
+            // Typed value box above the right end of the slider: Enter or leaving the box applies it,
+            // Esc reverts. Accepts "14.5" or "14,5" and is clamped to the slider's range.
+            var box = new TextBox
+            {
+                Text = Fmt(v),
+                Width = 64,
+                Margin = new Thickness(10, 0, 0, 0),
+                HorizontalContentAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                ToolTip = $"Type a value ({Fmt(min)}–{Fmt(max)}) and press Enter"
+            };
+            var head = new DockPanel { Width = 440, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 2), LastChildFill = true };
+            DockPanel.SetDock(box, Dock.Right);
+            head.Children.Add(box);
+            head.Children.Add(lbl);
+
             var s = new Slider { Minimum = min, Maximum = max, Value = v, Width = 440, HorizontalAlignment = HorizontalAlignment.Left };
-            s.ValueChanged += (_, e) => { set(Math.Round(e.NewValue, 2)); lbl.Text = $"{t}: {e.NewValue:0.##}"; };
-            parent.Children.Add(lbl);
+            s.ValueChanged += (_, e) =>
+            {
+                set(Math.Round(e.NewValue, 2));
+                if (!box.IsKeyboardFocusWithin) box.Text = Fmt(e.NewValue);
+            };
+
+            void Apply()
+            {
+                var txt = box.Text.Trim().Replace(',', '.');
+                if (double.TryParse(txt, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var typed))
+                    s.Value = Math.Round(Math.Clamp(typed, min, max), 2);
+                box.Text = Fmt(s.Value);
+            }
+            box.KeyDown += (_, e) =>
+            {
+                if (e.Key == System.Windows.Input.Key.Enter) { Apply(); box.SelectAll(); e.Handled = true; }
+                else if (e.Key == System.Windows.Input.Key.Escape) { box.Text = Fmt(s.Value); box.SelectAll(); e.Handled = true; }
+            };
+            box.LostKeyboardFocus += (_, _) => Apply();
+            box.GotKeyboardFocus += (_, _) => box.SelectAll();
+
+            parent.Children.Add(head);
             parent.Children.Add(s);
         }
     }
