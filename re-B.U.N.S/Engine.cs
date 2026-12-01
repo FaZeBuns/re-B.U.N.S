@@ -180,7 +180,7 @@ public sealed class Engine : IDisposable
         _hkAiming = HotkeyCode(s.HotkeyAiming);
         _hkLock = HotkeyCode(s.HotkeyLock);
         _hkLockTilde = string.Equals(s.HotkeyLock, "Oemtilde", StringComparison.OrdinalIgnoreCase);
-        _hkLockWin = s.LockAlsoWindowsKey;
+        _hkLockWin = s.LockAlsoWindowsKey || _hkLock == 0x5B || _hkLock == 0x5C;
         _hkStop = HotkeyCode(s.HotkeyStop);
         _hkStopCtrlAlt = s.StopRequiresCtrlAlt;
     }

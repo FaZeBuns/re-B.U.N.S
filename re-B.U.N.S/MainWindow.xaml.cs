@@ -68,6 +68,7 @@ public partial class MainWindow : Window
         BuildPreviewCategories();
         BuildPad();
         BuildKeyboardAndMouse();
+        BuildHotkeysPanel();
         BuildGrid();
 
         _engine.StateChanged += () => Dispatcher.BeginInvoke(UpdateStatus);
@@ -194,19 +195,44 @@ public partial class MainWindow : Window
     // ---- Hotkey display helpers ----
     static bool IsKeySet(string k) => !string.IsNullOrWhiteSpace(k);
 
-    static bool IsLockKeyInput(string input)
+    static bool IsWinKeyName(string k) => k is "LWin" or "RWin";
+
+    // Display name for a hotkey button / text
+    static string HkName(string k) => IsWinKeyName(k) ? "Windows Key" : InputNames.Pretty(k);
+
+    // Returns which hotkey a key input is bound to ("On Foot", "Vehicles", "Melee", "Aiming", "Lock / Unlock", "Stop") or null
+    static string HotkeyRoleOf(string input)
+    {
+        if (!IsKeySet(input)) return null;
+        var s = AppSettings.Instance;
+        bool Is(string k) => IsKeySet(k) && string.Equals(input, k, StringComparison.OrdinalIgnoreCase);
+        if (Is(s.HotkeyLock) || (IsWinKeyName(input) && (IsWinKeyName(s.HotkeyLock) || s.LockAlsoWindowsKey))) return "Lock / Unlock";
+        if (Is(s.HotkeyStop)) return "Stop";
+        if (Is(s.HotkeyOnFoot)) return "On Foot";
+        if (Is(s.HotkeyVehicles)) return "Vehicles";
+        if (Is(s.HotkeyMelee)) return "Melee";
+        if (Is(s.HotkeyAiming)) return "Aiming";
+        return null;
+    }
+
+    static string HotkeyBadge(string role) => role switch
+    {
+        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Stop" => "STOP", _ => "KEY"
+    };
+
+    static string LockButtonText()
     {
         var s = AppSettings.Instance;
-        if (IsKeySet(s.HotkeyLock) && string.Equals(input, s.HotkeyLock, StringComparison.OrdinalIgnoreCase)) return true;
-        return s.LockAlsoWindowsKey && input is "LWin" or "RWin";
+        if (s.LockAlsoWindowsKey) return IsKeySet(s.HotkeyLock) ? $"{InputNames.Pretty(s.HotkeyLock)} or Win" : "Win";
+        return IsKeySet(s.HotkeyLock) ? HkName(s.HotkeyLock) : "None";
     }
 
     static string LockKeysText()
     {
         var s = AppSettings.Instance;
         var parts = new List<string>();
-        if (s.LockAlsoWindowsKey) parts.Add("Windows Key");
-        if (IsKeySet(s.HotkeyLock)) parts.Add(InputNames.Pretty(s.HotkeyLock));
+        if (IsKeySet(s.HotkeyLock)) parts.Add(HkName(s.HotkeyLock));
+        if (s.LockAlsoWindowsKey && !IsWinKeyName(s.HotkeyLock)) parts.Add("Windows Key");
         return parts.Count == 0 ? "(no lock key set)" : string.Join(" or ", parts.Select(x => $"[{x}]"));
     }
 
@@ -218,8 +244,8 @@ public partial class MainWindow : Window
 
         var parts = new List<string>();
         var lockKeys = new List<string>();
-        if (s.LockAlsoWindowsKey) lockKeys.Add("Win");
-        if (IsKeySet(s.HotkeyLock)) lockKeys.Add(InputNames.Pretty(s.HotkeyLock));
+        if (IsKeySet(s.HotkeyLock)) lockKeys.Add(IsWinKeyName(s.HotkeyLock) ? "Win" : InputNames.Pretty(s.HotkeyLock));
+        if (s.LockAlsoWindowsKey && !IsWinKeyName(s.HotkeyLock)) lockKeys.Add("Win");
         if (lockKeys.Count > 0) parts.Add($"[{string.Join(" / ", lockKeys)}] = Pause/Play");
 
         var sc = new[] { s.HotkeyOnFoot, s.HotkeyVehicles, s.HotkeyMelee, s.HotkeyAiming }
@@ -1132,12 +1158,14 @@ public partial class MainWindow : Window
         if (_cur == null) return;
         foreach (var cap in _kbCaps)
         {
-            if (IsLockKeyInput(cap.Input))
+            var role = HotkeyRoleOf(cap.Input);
+            if (role != null)
             {
-                cap.MapText.Text = "LOCK";
+                cap.MapText.Text = HotkeyBadge(role);
                 cap.MapText.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x57));
                 cap.Box.Background = new SolidColorBrush(Color.FromRgb(0x45, 0x2A, 0x20));
                 cap.Box.BorderBrush = cap.Input == _selKeyInput ? SelStroke : new SolidColorBrush(Color.FromRgb(0xC8, 0x92, 0x2A));
+                cap.Box.BorderThickness = new Thickness(cap.Input == _selKeyInput ? 2.5 : 1.5);
                 continue;
             }
             var binds = _cur.Bindings.Where(b => string.Equals(b.Input, cap.Input, StringComparison.OrdinalIgnoreCase) && b.Target != PadTarget.None).ToList();
@@ -1156,9 +1184,16 @@ public partial class MainWindow : Window
         if (_cur == null || string.IsNullOrEmpty(_selKeyInput)) return;
 
         KbSelTitle.Text = InputNames.Pretty(_selKeyInput);
-        if (IsLockKeyInput(_selKeyInput))
+        var selRole = HotkeyRoleOf(_selKeyInput);
+        if (selRole == "Lock / Unlock")
         {
-            KbSelSub.Text = $"{LockKeysText()} reserved as the global Lock / Unlock toggle while the virtual controller is running.";
+            KbSelSub.Text = $"{LockKeysText()} reserved as the global Lock / Unlock toggle while the virtual controller is running. Change it in the Hotkeys panel below the keyboard.";
+            return;
+        }
+        if (selRole != null)
+        {
+            string what = selRole == "Stop" ? "Stop hotkey" : selRole + " scenario hotkey";
+            KbSelSub.Text = $"{InputNames.Pretty(_selKeyInput)} is the {what}. Change it in the Hotkeys panel below the keyboard.";
             return;
         }
 
@@ -1554,6 +1589,111 @@ public partial class MainWindow : Window
     }
 
     // ================= Tab 2 & Tab 5: Controller/Mouse & Updates Panels =================
+    // ================= Hotkeys panel (KEYBOARD & MOUSE tab) =================
+    ComboBox _unlockCombo;
+    string _hkMsg = "";
+
+    static string[] UnlockItems() => new[] { $"Toggle Mode — Tap {LockKeysText()} to Lock / Unlock", $"Hold Mode — Hold {LockKeysText()} to temporarily Unlock" };
+
+    void HkApply()
+    {
+        var s = AppSettings.Instance;
+        s.Save();
+        _engine.ReloadHotkeys();
+        BuildHotkeysPanel();
+        if (_unlockCombo != null && _cur != null)
+        {
+            _unlockCombo.ItemsSource = UnlockItems();
+            _unlockCombo.SelectedIndex = (int)_cur.UnlockMode;
+        }
+        RefreshFooter();
+        RefreshKeyboardCaps();
+        BuildKeyInspector();
+    }
+
+    void BuildHotkeysPanel()
+    {
+        if (HotkeysPanel == null) return;
+        var s = AppSettings.Instance;
+        var root = new StackPanel();
+        root.Children.Add(new TextBlock { Text = "HOTKEYS", Foreground = (Brush)FindResource("Accent"), FontWeight = FontWeights.Bold, FontSize = 11, Margin = new Thickness(0, 0, 0, 4) });
+
+        var wrap = new WrapPanel();
+        root.Children.Add(wrap);
+
+        var clashes = new List<string>();
+        void AddItem(string label, bool isStop, bool isLock, Func<string> get, Action<string> set)
+        {
+            var k = get();
+            var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 14, 4) };
+            item.Children.Add(new TextBlock { Text = label, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) });
+            string text = isLock ? LockButtonText()
+                : !IsKeySet(k) ? "None"
+                : (isStop && s.StopRequiresCtrlAlt ? "Ctrl + Alt + " : "") + HkName(k);
+            var keyBtn = new Button { Content = text, MinWidth = 64, FontSize = 11, Padding = new Thickness(6, 1, 6, 1), Margin = new Thickness(0, 0, 3, 0) };
+            var clr = new Button { Content = "✕", FontSize = 10.5, Padding = new Thickness(5, 1, 5, 1), ToolTip = "Clear (disable this hotkey)" };
+            keyBtn.Click += (_, _) =>
+            {
+                keyBtn.Content = "Press a key… (Esc = cancel)";
+                _engine.Capture = name => Dispatcher.BeginInvoke(() =>
+                {
+                    if (name == "Escape") { _hkMsg = ""; BuildHotkeysPanel(); return; }
+                    int code = InputNames.ToCode(name);
+                    if (code <= 6 || code >= 0x1000)
+                    {
+                        _hkMsg = "Mouse buttons and wheel can't be used as hotkeys — pick a keyboard key.";
+                        BuildHotkeysPanel();
+                        return;
+                    }
+                    _hkMsg = "";
+                    set(name);
+                    if (isLock) s.LockAlsoWindowsKey = false;
+                    HkApply();
+                });
+            };
+            clr.Click += (_, _) =>
+            {
+                _engine.Capture = null;
+                _hkMsg = "";
+                set("");
+                if (isLock) s.LockAlsoWindowsKey = false;
+                HkApply();
+            };
+            item.Children.Add(keyBtn);
+            item.Children.Add(clr);
+            wrap.Children.Add(item);
+
+            bool bound = _cur != null && _cur.Bindings.Any(b => b.Target != PadTarget.None && (
+                (IsKeySet(k) && string.Equals(b.Input, k, StringComparison.OrdinalIgnoreCase)) ||
+                (isLock && IsWinKeyName(b.Input) && (s.LockAlsoWindowsKey || IsWinKeyName(k)))));
+            if (bound) clashes.Add(label);
+        }
+        AddItem("On Foot", false, false, () => s.HotkeyOnFoot, v => s.HotkeyOnFoot = v);
+        AddItem("Vehicles", false, false, () => s.HotkeyVehicles, v => s.HotkeyVehicles = v);
+        AddItem("Melee", false, false, () => s.HotkeyMelee, v => s.HotkeyMelee = v);
+        AddItem("Aiming", false, false, () => s.HotkeyAiming, v => s.HotkeyAiming = v);
+        AddItem("Lock / Unlock", false, true, () => s.HotkeyLock, v => s.HotkeyLock = v);
+        AddItem("Stop", true, false, () => s.HotkeyStop, v => s.HotkeyStop = v);
+
+        string warn = _hkMsg;
+        if (string.IsNullOrEmpty(warn) && clashes.Count > 0)
+            warn = $"{string.Join(", ", clashes)}: also bound in this profile — the hotkey takes priority.";
+        if (!string.IsNullOrEmpty(warn))
+            root.Children.Add(new TextBlock { Text = warn, FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x57)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 3) });
+
+        var bottom = new WrapPanel();
+        var stopChk = new CheckBox { Content = "Stop key requires Ctrl + Alt", IsChecked = s.StopRequiresCtrlAlt, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+        stopChk.Click += (_, _) => { s.StopRequiresCtrlAlt = stopChk.IsChecked == true; HkApply(); };
+        var reset = new Button { Content = "Reset hotkeys to defaults", FontSize = 11, Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(0, 0, 14, 0) };
+        reset.Click += (_, _) => { _engine.Capture = null; _hkMsg = ""; s.ResetHotkeys(); HkApply(); };
+        bottom.Children.Add(stopChk);
+        bottom.Children.Add(reset);
+        bottom.Children.Add(new TextBlock { Text = "Ctrl + Alt + Delete always stops the pad.", FontSize = 11, Foreground = (Brush)FindResource("Dim"), VerticalAlignment = VerticalAlignment.Center });
+        root.Children.Add(bottom);
+
+        HotkeysPanel.Child = root;
+    }
+
     void BuildSettings()
     {
         var sp = SettingsPanel;
@@ -1603,15 +1743,15 @@ public partial class MainWindow : Window
         AddCheck(c2, "Invert Vertical Look (Y-Axis)", p.Mouse.InvertY, v => p.Mouse.InvertY = v);
 
         // Lock & Process Rules Card
-        Card(sp, "HOTKEYS, LOCK & TARGET GAME PROCESSES", out var c1);
+        Card(sp, "LOCK & TARGET GAME PROCESSES", out var c1);
         c1.Children.Add(new TextBlock { Text = "Lock / Unlock Behavior", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 0, 0, 4) });
-        string[] UnlockItems() => new[] { $"Toggle Mode — Tap {LockKeysText()} to Lock / Unlock", $"Hold Mode — Hold {LockKeysText()} to temporarily Unlock" };
         var um = new ComboBox
         {
             ItemsSource = UnlockItems(),
             SelectedIndex = (int)p.UnlockMode, Width = 380, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8)
         };
         um.SelectionChanged += (_, _) => { if (um.SelectedIndex >= 0) p.UnlockMode = (UnlockMode)um.SelectedIndex; };
+        _unlockCombo = um;
         c1.Children.Add(um);
 
         AddCheck(c1, "Block unmapped keyboard keys from reaching the game while locked", p.BlockUnmappedKeys, v => p.BlockUnmappedKeys = v);
@@ -1645,110 +1785,6 @@ public partial class MainWindow : Window
             AppSettings.Instance.Save();
         };
         c1.Children.Add(monCombo);
-
-        // Remappable hotkeys
-        c1.Children.Add(new TextBlock
-        {
-            Text = "Hotkeys (click a key to remap)",
-            FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 6, 0, 4)
-        });
-        var hkRefresh = new List<Action>();
-        var hkRows = new StackPanel();
-        c1.Children.Add(hkRows);
-        void HkApply()
-        {
-            AppSettings.Instance.Save();
-            _engine.ReloadHotkeys();
-            foreach (var r in hkRefresh) r();
-            um.ItemsSource = UnlockItems();
-            um.SelectedIndex = (int)p.UnlockMode;
-            RefreshFooter();
-            RefreshKeyboardCaps();
-            BuildKeyInspector();
-        }
-        void AddHotkeyRow(string label, bool isStop, Func<string> get, Action<string> set)
-        {
-            var row = new System.Windows.Controls.Grid { Margin = new Thickness(0, 2, 0, 0) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(210) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var lbl = new TextBlock { Text = label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
-            var keyBtn = new Button { MinWidth = 190, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 0, 6, 0) };
-            var clr = new Button { Content = "Clear", Padding = new Thickness(8, 2, 8, 2), FontSize = 10.5 };
-            System.Windows.Controls.Grid.SetColumn(keyBtn, 1);
-            System.Windows.Controls.Grid.SetColumn(clr, 2);
-            row.Children.Add(lbl); row.Children.Add(keyBtn); row.Children.Add(clr);
-            var note = new TextBlock
-            {
-                FontSize = 11, Margin = new Thickness(210, 1, 0, 2), TextWrapping = TextWrapping.Wrap,
-                Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x57)), Visibility = Visibility.Collapsed
-            };
-            void ShowNote(string t)
-            {
-                note.Text = t;
-                note.Visibility = string.IsNullOrEmpty(t) ? Visibility.Collapsed : Visibility.Visible;
-            }
-            void Refresh()
-            {
-                var k = get();
-                if (!IsKeySet(k)) keyBtn.Content = "None";
-                else keyBtn.Content = (isStop && AppSettings.Instance.StopRequiresCtrlAlt ? "Ctrl + Alt + " : "") + InputNames.Pretty(k);
-                bool clash = IsKeySet(k) && p.Bindings.Any(b => string.Equals(b.Input, k, StringComparison.OrdinalIgnoreCase));
-                ShowNote(clash ? "Also bound in this profile — the hotkey takes priority." : "");
-            }
-            hkRefresh.Add(Refresh);
-            keyBtn.Click += (_, _) =>
-            {
-                keyBtn.Content = "Press a key… (Esc = cancel)";
-                _engine.Capture = name => Dispatcher.BeginInvoke(() =>
-                {
-                    if (name == "Escape") { Refresh(); return; }
-                    int code = InputNames.ToCode(name);
-                    if (code <= 6 || code >= 0x1000)
-                    {
-                        Refresh();
-                        ShowNote("Mouse buttons and wheel can't be used as hotkeys — pick a keyboard key.");
-                        return;
-                    }
-                    set(name);
-                    HkApply();
-                });
-            };
-            clr.Click += (_, _) => { _engine.Capture = null; set(""); HkApply(); };
-            hkRows.Children.Add(row);
-            hkRows.Children.Add(note);
-            Refresh();
-        }
-        var hs = AppSettings.Instance;
-        AddHotkeyRow("On Foot", false, () => hs.HotkeyOnFoot, v => hs.HotkeyOnFoot = v);
-        AddHotkeyRow("Vehicles", false, () => hs.HotkeyVehicles, v => hs.HotkeyVehicles = v);
-        AddHotkeyRow("Melee", false, () => hs.HotkeyMelee, v => hs.HotkeyMelee = v);
-        AddHotkeyRow("Aiming", false, () => hs.HotkeyAiming, v => hs.HotkeyAiming = v);
-        AddHotkeyRow("Lock / Unlock (Play / Pause)", false, () => hs.HotkeyLock, v => hs.HotkeyLock = v);
-        AddHotkeyRow("Stop", true, () => hs.HotkeyStop, v => hs.HotkeyStop = v);
-        AddCheck(c1, "Also use the Windows key to lock / unlock", hs.LockAlsoWindowsKey, v => { hs.LockAlsoWindowsKey = v; HkApply(); });
-        var winChk = (CheckBox)c1.Children[^1];
-        AddCheck(c1, "Stop key requires Ctrl + Alt", hs.StopRequiresCtrlAlt, v => { hs.StopRequiresCtrlAlt = v; HkApply(); });
-        var stopChk = (CheckBox)c1.Children[^1];
-        var hkReset = new Button
-        {
-            Content = "Reset hotkeys to defaults", HorizontalAlignment = HorizontalAlignment.Left,
-            Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 6, 0, 2)
-        };
-        hkReset.Click += (_, _) =>
-        {
-            _engine.Capture = null;
-            hs.ResetHotkeys();
-            winChk.IsChecked = hs.LockAlsoWindowsKey;
-            stopChk.IsChecked = hs.StopRequiresCtrlAlt;
-            HkApply();
-        };
-        c1.Children.Add(hkReset);
-        c1.Children.Add(new TextBlock
-        {
-            Text = "Ctrl + Alt + Delete always stops the pad.",
-            FontSize = 11, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 2, 0, 8)
-        });
 
         // Scenario Auto-Switching Options
         c1.Children.Add(new TextBlock
@@ -1968,6 +2004,7 @@ public partial class MainWindow : Window
         FilterBox.Text = "";
         Grid.ItemsSource = _cur.Bindings;
         BuildSettings();
+        BuildHotkeysPanel();
         BuildKeyInspector();
         UpdateSchemeHeader();
         Changed();
