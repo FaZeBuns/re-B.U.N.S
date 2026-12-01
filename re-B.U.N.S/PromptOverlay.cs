@@ -187,7 +187,7 @@ public sealed class PromptIconStore
     }
 
     /// <summary>Bump when the icons in re-B.U.N.S/PromptIcons change so existing installs get the new set.</summary>
-    public const int BundledVersion = 1;
+    public const int BundledVersion = 2; // 2: L3/R3 re-cut with their arrow
     const int BundledTeachHeight = 2160; // the built-in icons were cut from a 3840x2160 capture
 
     /// <summary>
