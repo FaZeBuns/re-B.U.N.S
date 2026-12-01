@@ -134,7 +134,8 @@ public static class Updater
         var clean = tag.Trim().TrimStart('v', 'V');
         int dash = clean.IndexOf('-');
         if (dash > 0) clean = clean[..dash];
-        return Version.TryParse(clean, out var v) ? new Version(v.Major, v.Minor, Math.Max(0, v.Build)) : new Version(0, 0, 0);
+        // Keep the 4th part: "v1.6.7.2" must compare newer than the running 1.6.7.1.
+        return Version.TryParse(clean, out var v) ? new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision)) : new Version(0, 0, 0);
     }
 
     public static async Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckForUpdateAsync()
