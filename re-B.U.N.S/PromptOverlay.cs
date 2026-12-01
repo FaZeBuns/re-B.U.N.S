@@ -230,7 +230,8 @@ public sealed class PromptIconStore
 // ------------------------------------------------------------------------------------------
 public enum OverlayState { Off, NotLocked, NoIcons, NoTarget, Scanning, Error }
 
-public readonly record struct PromptHit(PadTarget Target, Drw.Rectangle Rect);
+/// <summary>A shown label. Cx/Cy: sub-pixel icon centre (target-relative px); Stamp: capture time (Stopwatch ticks).</summary>
+public readonly record struct PromptHit(PadTarget Target, Drw.Rectangle Rect, double Cx, double Cy, long Stamp);
 
 /// <summary>What the overlay should show: hits are relative to <see cref="TargetRect"/> (physical pixels).</summary>
 public sealed record PromptSnapshot(Drw.Rectangle TargetRect, PromptHit[] Hits, string Scenario);
@@ -266,7 +267,26 @@ public sealed class PromptDetector : IDisposable
         public bool Alive => Img != null && !Img.IsDisposed;
     }
 
-    sealed class Track { public PadTarget Target; public Drw.Rectangle Rect; public long Last; public Tpl Tpl; public STpl S; }
+    sealed class Track
+    {
+        public PadTarget Target;
+        public Drw.Rectangle Rect;      // whole-pixel box (size + search window)
+        public double Cx, Cy;           // sub-pixel icon centre
+        public long Last;               // TickCount64 when last confirmed (hold timer)
+        public long Stamp;              // Stopwatch ticks of the capture that produced Cx/Cy
+        public long Followed;           // TickCount64 of the last successful follow step
+        public Tpl Tpl;
+        public STpl S;                  // template at the size currently matched
+        public STpl[] Sizes;            // S and one size step either side (full-res), for growing/shrinking prompts
+    }
+
+    static void Place(Track tr, Drw.Rectangle r, long stamp)
+    {
+        tr.Rect = r; tr.Cx = r.X + r.Width / 2.0; tr.Cy = r.Y + r.Height / 2.0; tr.Stamp = stamp;
+    }
+
+    readonly object _sync = new(); // guards _tracks, templates/buffers disposal, _target and publishing (scan + follow threads)
+    Thread _followThread;
 
     readonly Engine _engine;
     readonly PromptIconStore _store;
@@ -310,6 +330,9 @@ public sealed class PromptDetector : IDisposable
         _store.Changed += () => _reload = true;
         _thread = new Thread(Run) { IsBackground = true, Name = "re-B.U.N.S prompt detector", Priority = ThreadPriority.BelowNormal };
         _thread.Start();
+        // Following shown labels runs on its own thread so full scans (30-80 ms) never pause it.
+        _followThread = new Thread(FollowLoop) { IsBackground = true, Name = "re-B.U.N.S prompt follower", Priority = ThreadPriority.Normal };
+        _followThread.Start();
     }
 
     public string StatusText()
@@ -383,7 +406,8 @@ public sealed class PromptDetector : IDisposable
                 long now = Environment.TickCount64;
                 if (now >= _nextResolve || _target.IsEmpty)
                 {
-                    TryResolveTarget(out _target, out _targetDesc);
+                    TryResolveTarget(out var tgt, out var desc);
+                    lock (_sync) { _target = tgt; _targetDesc = desc; }
                     _nextResolve = now + 1000; // re-resolve ~1/s, not per frame
                 }
                 if (_target.Width < 64 || _target.Height < 64)
@@ -394,7 +418,7 @@ public sealed class PromptDetector : IDisposable
                     continue;
                 }
 
-                if (_reload) { _reload = false; LoadTemplates(); }
+                if (_reload) { _reload = false; lock (_sync) LoadTemplates(); }
                 ScanOnce(now);
                 _failures = 0;
                 _error = null;
@@ -410,15 +434,6 @@ public sealed class PromptDetector : IDisposable
                     _winScans = 0; _winStart = Environment.TickCount64;
                 }
                 long nextFull = t0 + (long)((AppSettings.Instance.OverlayThoroughMode ? ThoroughBudgetMs : BudgetMs) * Stopwatch.Frequency / 1000.0);
-                while (!_stop && _tracks.Count > 0)
-                {
-                    long left = (nextFull - sw.ElapsedTicks) * 1000 / Stopwatch.Frequency;
-                    if (left <= TrackIntervalMs / 2) break;
-                    long tt = sw.ElapsedTicks;
-                    TrackOnce(Environment.TickCount64);
-                    long spent = (sw.ElapsedTicks - tt) * 1000 / Stopwatch.Frequency;
-                    _stopEvt.Wait((int)Math.Max(1, Math.Min(TrackIntervalMs - spent, left - spent)));
-                }
                 long rest = (nextFull - sw.ElapsedTicks) * 1000 / Stopwatch.Frequency;
                 if (rest > 0) _stopEvt.Wait((int)rest);
             }
@@ -428,7 +443,7 @@ public sealed class PromptDetector : IDisposable
                 _error = ex.Message;
                 if (_failures <= 3 || _failures % 50 == 0) PromptLog.Write($"Scan failed ({_failures}x)", ex);
                 if (_failures >= 3) State = OverlayState.Error;
-                if (_failures % 3 == 0) DisposeBuffers(); // rebuild capture buffers after repeated failures
+                if (_failures % 3 == 0) lock (_sync) DisposeBuffers(); // rebuild capture buffers after repeated failures
                 _stopEvt.Wait((int)Math.Min(2000, 250 * _failures));
             }
         }
@@ -436,6 +451,11 @@ public sealed class PromptDetector : IDisposable
 
     /// <summary>Hide the overlay (once) and forget tracks while the detector is not scanning.</summary>
     void Idle()
+    {
+        lock (_sync) IdleLocked();
+    }
+
+    void IdleLocked()
     {
         _tracks.Clear();
         _winScans = 0; _winStart = Environment.TickCount64; ScansPerSec = 0; AvgScanMs = 0; CaptureMs = 0; MatchMs = 0;
@@ -523,7 +543,7 @@ public sealed class PromptDetector : IDisposable
         _tplHeight = targetH;
     }
 
-    readonly record struct Hit(Tpl Tpl, Drw.Rectangle Rect, double Score, STpl S);
+    readonly record struct Hit(Tpl Tpl, Drw.Rectangle Rect, double Score, STpl S, int Q = -1);
     readonly List<Hit> _hits = new(), _kept = new();
     readonly List<(Cv.Rect Box, double Dist)> _cands = new();
     bool _loggedCandCap;
@@ -542,7 +562,7 @@ public sealed class PromptDetector : IDisposable
             _bmp = new Drw.Bitmap(w, h, Drw.Imaging.PixelFormat.Format32bppRgb);
             _gfx = Drw.Graphics.FromImage(_bmp);
         }
-        if (_tplHeight != h) BuildScaledTemplates(h);
+        if (_tplHeight != h) lock (_sync) BuildScaledTemplates(h);
 
         // Screen-DC copy (no CAPTUREBLT: our own layered overlay is not captured; hardware video is).
         _gfx.CopyFromScreen(r.X, r.Y, 0, 0, new Drw.Size(w, h), Drw.CopyPixelOperation.SourceCopy);
@@ -571,8 +591,11 @@ public sealed class PromptDetector : IDisposable
         CaptureMs = CaptureMs == 0 ? capMs : CaptureMs * 0.9 + capMs * 0.1;
         MatchMs = MatchMs == 0 ? matMs : MatchMs * 0.9 + matMs * 0.1;
 
-        MergeHits(now, thr);
-        PublishIfChanged(r);
+        lock (_sync)
+        {
+            MergeHits(now, thr, c0);
+            PublishIfChanged(r);
+        }
     }
 
     static int Dist2(Drw.Rectangle a, Drw.Rectangle b)
@@ -581,22 +604,28 @@ public sealed class PromptDetector : IDisposable
         return dx * dx + dy * dy;
     }
 
-    static void MoveTo(Track tr, Drw.Rectangle rect)
-    {
-        // Ignore 1px jitter (the overlay animates between positions, so small real moves should pass).
-        if (Math.Abs(tr.Rect.X - rect.X) > 1 || Math.Abs(tr.Rect.Y - rect.Y) > 1 ||
-            Math.Abs(tr.Rect.Width - rect.Width) > 3 || Math.Abs(tr.Rect.Height - rect.Height) > 3)
-            tr.Rect = rect;
-    }
-
     readonly HashSet<Track> _claimed = new();
+
+    /// <summary>Template + one size step either side (scan thread only: FullAt's cache isn't thread-safe).</summary>
+    void SetSizes(Track tr, Hit hit)
+    {
+        tr.Tpl = hit.Tpl; tr.S = hit.S;
+        if (hit.Q < 0 || !hit.S.FullRes) { tr.Sizes = new[] { hit.S }; return; }
+        var list = new List<STpl>(3);
+        foreach (int q in new[] { hit.Q - 1, hit.Q, hit.Q + 1 })
+        {
+            var st = q == hit.Q ? hit.S : FullAt(hit.Tpl, q);
+            if (st != null) list.Add(st);
+        }
+        tr.Sizes = list.ToArray();
+    }
 
     /// <summary>
     /// Full-scan hits → labels. Pass 1 matches hits to the label already sitting on them; pass 2 lets a hit
     /// that jumped (fast camera move) take over the nearest unclaimed label of the same button instead of
     /// spawning a second "ghost" label while the old one waits out HoldMs.
     /// </summary>
-    void MergeHits(long now, double thr)
+    void MergeHits(long now, double thr, long stamp)
     {
         _claimed.Clear();
         var pending = new List<Hit>();
@@ -611,7 +640,10 @@ public sealed class PromptDetector : IDisposable
                 if (d <= lim * lim * 2 && d < bestD) { best = c; bestD = d; }
             }
             if (best == null) { pending.Add(hit); continue; }
-            _claimed.Add(best); MoveTo(best, hit.Rect); best.Tpl = hit.Tpl; best.S = hit.S; best.Last = now;
+            _claimed.Add(best); best.Last = now;
+            // The follower measures sub-pixel at ~60/s; a full-scan hit (whole pixels, older frame) only takes over
+            // when following has stalled.
+            if (now - best.Followed > 120) { Place(best, hit.Rect, stamp); SetSizes(best, hit); }
         }
         foreach (var hit in pending)
         {
@@ -623,9 +655,10 @@ public sealed class PromptDetector : IDisposable
                 int d = Dist2(c.Rect, hit.Rect);
                 if (d <= jump * jump && d < bestD) { best = c; bestD = d; }
             }
-            if (best != null) { _claimed.Add(best); best.Rect = hit.Rect; best.Tpl = hit.Tpl; best.S = hit.S; best.Last = now; continue; }
+            if (best != null) { _claimed.Add(best); Place(best, hit.Rect, stamp); SetSizes(best, hit); best.Last = now; continue; }
             if (hit.Score < thr) continue; // weak hit: may keep an existing label alive, never start one
-            var tr = new Track { Target = hit.Tpl.Icon.Target, Rect = hit.Rect, Tpl = hit.Tpl, S = hit.S, Last = now };
+            var tr = new Track { Target = hit.Tpl.Icon.Target, Last = now };
+            Place(tr, hit.Rect, stamp); SetSizes(tr, hit);
             _tracks.Add(tr); _claimed.Add(tr);
         }
         _tracks.RemoveAll(t => now - t.Last > HoldMs);
@@ -639,9 +672,31 @@ public sealed class PromptDetector : IDisposable
     const int MaxUnionArea = 640 * 640; // grab one area covering all labels when they're this close together
     readonly List<(Track Tr, Drw.Rectangle Roi)> _trkRois = new();
 
+    /// <summary>Follow thread: ~60x/s while labels are shown, independent of full scans.</summary>
+    void FollowLoop()
+    {
+        var sw = Stopwatch.StartNew();
+        while (!_stop)
+        {
+            long t0 = sw.ElapsedTicks;
+            try
+            {
+                lock (_sync)
+                {
+                    if (State == OverlayState.Scanning && _tracks.Count > 0) TrackOnce(Environment.TickCount64);
+                }
+            }
+            catch (Exception ex) { PromptLog.Write("Follow step failed", ex); }
+            double spent = (sw.ElapsedTicks - t0) * 1000.0 / Stopwatch.Frequency;
+            bool any; lock (_sync) any = _tracks.Count > 0;
+            _stopEvt.Wait(any ? (int)Math.Max(1, TrackIntervalMs - spent) : 30);
+        }
+    }
+
     /// <summary>
-    /// ~30x/s: capture only a small area around the shown labels and follow their icons (~0.6 ms CPU per icon).
+    /// Capture only a small area around the shown labels and follow their icons (~0.6 ms CPU per icon).
     /// A GDI screen grab waits ~5-8 ms for the compositor no matter its size, so nearby labels share ONE grab.
+    /// Called with _sync held.
     /// </summary>
     void TrackOnce(long now)
     {
@@ -650,18 +705,16 @@ public sealed class PromptDetector : IDisposable
         double thrKeep = Math.Max(0.3, Math.Clamp(AppSettings.Instance.OverlayMatchScore, 0.3, 0.99) - KeepMargin);
         var bounds = new Drw.Rectangle(0, 0, r.Width, r.Height);
 
-        // Search window per label: its rect grown by one icon size on every side (follows ~30 icon-widths/s).
+        // Search window per label: its box grown by one icon size on every side (follows ~60 icon-widths/s).
         _trkRois.Clear();
         var union = Drw.Rectangle.Empty;
         foreach (var tr in _tracks)
         {
             if (_trkRois.Count >= MaxTracked) break;
             if (tr.S == null || !tr.S.Alive) continue;
-            var tpl = tr.S.Img;
             int pad = Math.Max(tr.Rect.Width, tr.Rect.Height);
             var roi = Drw.Rectangle.Intersect(Drw.Rectangle.Inflate(tr.Rect, pad, pad), bounds);
-            double k = tr.S.FullRes ? 1.0 : ScanScale;
-            if (roi.Width * k < tpl.Width + 1 || roi.Height * k < tpl.Height + 1) continue;
+            if (roi.Width < 8 || roi.Height < 8) continue;
             _trkRois.Add((tr, roi));
             union = union.IsEmpty ? roi : Drw.Rectangle.Union(union, roi);
         }
@@ -669,23 +722,23 @@ public sealed class PromptDetector : IDisposable
 
         if ((long)union.Width * union.Height <= MaxUnionArea)
         {
-            GrabGray(r, union);
+            long stamp = GrabGray(r, union);
             foreach (var (tr, roi) in _trkRois)
             {
                 using var sub = new Cv.Mat(_trkGray, new Cv.Rect(roi.X - union.X, roi.Y - union.Y, roi.Width, roi.Height));
-                FollowIcon(tr, roi, sub, thrKeep, now);
+                FollowIcon(tr, roi, sub, thrKeep, now, stamp);
             }
         }
         else
         {
-            foreach (var (tr, roi) in _trkRois) { GrabGray(r, roi); FollowIcon(tr, roi, _trkGray, thrKeep, now); }
+            foreach (var (tr, roi) in _trkRois) { long stamp = GrabGray(r, roi); FollowIcon(tr, roi, _trkGray, thrKeep, now, stamp); }
         }
         _tracks.RemoveAll(t => now - t.Last > HoldMs);
         PublishIfChanged(r);
     }
 
     /// <summary>Screen-copies <paramref name="area"/> (target-relative) into _trkGray (grayscale, full resolution).</summary>
-    void GrabGray(Drw.Rectangle target, Drw.Rectangle area)
+    long GrabGray(Drw.Rectangle target, Drw.Rectangle area)
     {
         if (_trkBmp == null || _trkBmp.Width < area.Width || _trkBmp.Height < area.Height)
         {
@@ -694,6 +747,7 @@ public sealed class PromptDetector : IDisposable
             _trkGfx = Drw.Graphics.FromImage(_trkBmp);
         }
         _trkGfx.CopyFromScreen(target.X + area.X, target.Y + area.Y, 0, 0, area.Size, Drw.CopyPixelOperation.SourceCopy);
+        long stamp = Stopwatch.GetTimestamp(); // the grab returns once the compositor hands over the frame
         var data = _trkBmp.LockBits(new Drw.Rectangle(0, 0, area.Width, area.Height), Drw.Imaging.ImageLockMode.ReadOnly, Drw.Imaging.PixelFormat.Format32bppRgb);
         try
         {
@@ -701,23 +755,60 @@ public sealed class PromptDetector : IDisposable
             Cv.Cv2.CvtColor(src, _trkGray, Cv.ColorConversionCodes.BGRA2GRAY);
         }
         finally { _trkBmp.UnlockBits(data); }
+        return stamp;
     }
 
-    void FollowIcon(Track tr, Drw.Rectangle roi, Cv.Mat grayRoi, double thrKeep, long now)
+    /// <summary>
+    /// Re-find one label's icon in its search window: tries its size and one step either side (prompts on world
+    /// objects grow/shrink as you move), refines the peak to sub-pixel, and keeps D-pad labels on real D-pads.
+    /// </summary>
+    void FollowIcon(Track tr, Drw.Rectangle roi, Cv.Mat grayRoi, double thrKeep, long now, long stamp)
     {
-        var tpl = tr.S.Img;
-        double k = tr.S.FullRes ? 1.0 : ScanScale;
-        var img = grayRoi;
-        if (!tr.S.FullRes)
+        double bestScore = -1; STpl bestSt = null; double bx = 0, by = 0;
+        var sizes = tr.Sizes ?? new[] { tr.S };
+        foreach (var st in sizes)
         {
-            Cv.Cv2.Resize(grayRoi, _trkSmall, new Cv.Size(), ScanScale, ScanScale, Cv.InterpolationFlags.Area);
-            img = _trkSmall;
+            if (st == null || !st.Alive) continue;
+            double k = st.FullRes ? 1.0 : ScanScale;
+            var img = grayRoi;
+            if (!st.FullRes)
+            {
+                Cv.Cv2.Resize(grayRoi, _trkSmall, new Cv.Size(), ScanScale, ScanScale, Cv.InterpolationFlags.Area);
+                img = _trkSmall;
+            }
+            if (img.Width < st.Img.Width || img.Height < st.Img.Height) continue;
+            double score = BestMatch(img, st, _trkRes, out Cv.Point loc);
+            if (score <= bestScore) continue;
+            if (st.FullRes && tr.Tpl != null && IsDpad(tr.Tpl) && LevelDiff(img, loc.X, loc.Y, st, 0) > DpadLevelGate) continue;
+            var (sx, sy) = SubPixel(_trkRes, loc);
+            bestScore = score; bestSt = st;
+            // icon centre in target-relative px
+            bx = roi.X + (loc.X + sx + st.Img.Width / 2.0) / k;
+            by = roi.Y + (loc.Y + sy + st.Img.Height / 2.0) / k;
         }
-        if (img.Width < tpl.Width || img.Height < tpl.Height) return;
-        double score = BestMatch(img, tr.S, _trkRes, out Cv.Point loc);
-        if (score < thrKeep) return; // not found here: the label holds for HoldMs, the next full scan decides
-        MoveTo(tr, new Drw.Rectangle(roi.X + (int)(loc.X / k), roi.Y + (int)(loc.Y / k), tr.Rect.Width, tr.Rect.Height));
-        tr.Last = now;
+        if (bestSt == null || bestScore < thrKeep) return; // not found: the label holds for HoldMs, the next full scan decides
+        double kk = bestSt.FullRes ? 1.0 : ScanScale;
+        int w = (int)Math.Round(bestSt.Img.Width / kk), h = (int)Math.Round(bestSt.Img.Height / kk);
+        tr.S = bestSt;
+        tr.Cx = bx; tr.Cy = by; tr.Stamp = stamp;
+        tr.Rect = new Drw.Rectangle((int)Math.Round(bx - w / 2.0), (int)Math.Round(by - h / 2.0), w, h);
+        tr.Last = now; tr.Followed = now;
+    }
+
+    /// <summary>Sub-pixel offset of a correlation peak (parabola through the neighbours), each in [-0.5, 0.5].</summary>
+    static (double dx, double dy) SubPixel(Cv.Mat res, Cv.Point p)
+    {
+        static double Fit(double l, double c, double r)
+        {
+            double den = l - 2 * c + r;
+            return den < -1e-6 ? Math.Clamp((l - r) / (2 * den), -0.5, 0.5) : 0;
+        }
+        double dx = 0, dy = 0;
+        if (p.X > 0 && p.X < res.Width - 1)
+            dx = Fit(res.At<float>(p.Y, p.X - 1), res.At<float>(p.Y, p.X), res.At<float>(p.Y, p.X + 1));
+        if (p.Y > 0 && p.Y < res.Height - 1)
+            dy = Fit(res.At<float>(p.Y - 1, p.X), res.At<float>(p.Y, p.X), res.At<float>(p.Y + 1, p.X));
+        return (dx, dy);
     }
 
     void PublishIfChanged(Drw.Rectangle r)
@@ -727,7 +818,11 @@ public sealed class PromptDetector : IDisposable
         var hc = new HashCode();
         hc.Add(r);
         hc.Add(scen, StringComparer.OrdinalIgnoreCase);
-        foreach (var t in _tracks.OrderBy(x => x.Target).ThenBy(x => x.Rect.X).ThenBy(x => x.Rect.Y)) { hc.Add(t.Target); hc.Add(t.Rect); }
+        foreach (var t in _tracks.OrderBy(x => x.Target).ThenBy(x => x.Rect.X).ThenBy(x => x.Rect.Y))
+        {
+            hc.Add(t.Target); hc.Add(t.Rect.Width); hc.Add(t.Rect.Height);
+            hc.Add((int)Math.Round(t.Cx * 4)); hc.Add((int)Math.Round(t.Cy * 4)); // quarter-pixel moves publish
+        }
         int sig = hc.ToHashCode();
         if (_tracks.Count == 0)
         {
@@ -736,7 +831,7 @@ public sealed class PromptDetector : IDisposable
         }
         if (_published && sig == _lastSig) return;
         _published = true; _lastSig = sig;
-        _publish(new PromptSnapshot(r, _tracks.Select(t => new PromptHit(t.Target, t.Rect)).ToArray(), scen));
+        _publish(new PromptSnapshot(r, _tracks.Select(t => new PromptHit(t.Target, t.Rect, t.Cx, t.Cy, t.Stamp)).ToArray(), scen));
     }
 
     /// <summary>Fast path: icons are bright glyphs, so only match templates around bright blobs of roughly icon size.</summary>
@@ -827,7 +922,7 @@ public sealed class PromptDetector : IDisposable
             // Tracking follows the icon at full resolution with the exact template size that won.
             var trackTpl = FullAt(top.Value.T, top.Value.Q);
             if (trackTpl == null) continue;
-            _hits.Add(new Hit(top.Value.T, top.Value.R, top.Value.S, trackTpl));
+            _hits.Add(new Hit(top.Value.T, top.Value.R, top.Value.S, trackTpl, top.Value.Q));
         }
     }
 
@@ -1020,6 +1115,7 @@ public sealed class PromptDetector : IDisposable
         _stop = true;
         _stopEvt.Set();
         try { _thread.Join(1500); } catch { }
+        try { _followThread?.Join(1000); } catch { }
         DisposeBuffers();
         DisposeTemplates(scaledOnly: false);
         _gray.Dispose(); _small.Dispose(); _bin.Dispose(); _res.Dispose(); _kernel.Dispose();
@@ -1039,9 +1135,9 @@ public sealed class PromptOverlayWindow : Window
     string _lastSig, _layoutSig;
 
     // ---- Smooth motion: badges glide toward the latest tracked position at display refresh rate ----
-    sealed class Motion { public double X, Y, TX, TY, VX, VY; public long Stamp; }
+    sealed class Motion { public double X, Y, TX, TY, VX, VY; public double StampMs; }
     readonly List<Motion> _motion = new();
-    readonly Stopwatch _clock = Stopwatch.StartNew();
+    static double NowMs() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; // same clock as capture stamps
     double _lastFrameMs;
     bool _animating;
     const double SmoothTauMs = 28;   // time constant of the glide (lower = snappier)
@@ -1122,7 +1218,7 @@ public sealed class PromptOverlayWindow : Window
         }
 
         var labels = s.Hits.Select(h => LabelFor(h.Target, s.Scenario)).ToArray();
-        string sig = s.TargetRect + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Rect}:{labels[i].Text}"));
+        string sig = s.TargetRect + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{h.Rect.Width}x{h.Rect.Height}@{Math.Round(h.Cx * 4)},{Math.Round(h.Cy * 4)}:{labels[i].Text}"));
         if (IsVisible && sig == _lastSig) return;
         _lastSig = sig;
 
@@ -1147,14 +1243,15 @@ public sealed class PromptOverlayWindow : Window
         string layoutSig = dpi + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{h.Rect.Width}x{h.Rect.Height}:{labels[i].Text}"));
         if (layoutSig == _layoutSig && _canvas.Children.Count == s.Hits.Length)
         {
-            double nowMs = _clock.Elapsed.TotalMilliseconds;
             for (int i = 0; i < s.Hits.Length && i < _motion.Count; i++)
             {
-                var r = s.Hits[i].Rect;
+                var hit = s.Hits[i];
                 var b = (FrameworkElement)_canvas.Children[i];
                 var m = _motion[i];
-                double tx = (r.X + r.Width / 2.0) * k - b.Width / 2, ty = (r.Y + r.Height / 2.0) * k - b.Height / 2;
-                double dt = Math.Max(1, nowMs - m.Stamp);
+                double tx = hit.Cx * k - b.Width / 2, ty = hit.Cy * k - b.Height / 2;
+                double stampMs = hit.Stamp * 1000.0 / Stopwatch.Frequency;
+                if (stampMs <= m.StampMs) continue; // same capture as before: nothing new
+                double dt = Math.Max(1, stampMs - m.StampMs);
                 if (Math.Abs(tx - m.X) > SnapDip || Math.Abs(ty - m.Y) > SnapDip)
                 {
                     m.X = tx; m.Y = ty; m.VX = m.VY = 0; // big jump (new spot / scene cut): snap
@@ -1166,7 +1263,7 @@ public sealed class PromptOverlayWindow : Window
                     m.VY = m.VY * 0.5 + (ty - m.TY) / dt * 0.5;
                 }
                 else { m.VX = m.VY = 0; }
-                m.TX = tx; m.TY = ty; m.Stamp = (long)nowMs;
+                m.TX = tx; m.TY = ty; m.StampMs = stampMs;
             }
             StartAnimating();
             return;
@@ -1184,7 +1281,7 @@ public sealed class PromptOverlayWindow : Window
             Brush brush = unmapped ? Amber : Brushes.White;
             var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, font, brush, ppd);
             double wDip = Math.Max(Math.Max(r.Width * k, hDip), ft.Width + hDip * 0.5);
-            double cx = (r.X + r.Width / 2.0) * k, cy = (r.Y + r.Height / 2.0) * k;
+            double cx = s.Hits[i].Cx * k, cy = s.Hits[i].Cy * k;
             var badge = new Border
             {
                 Width = wDip, Height = hDip,
@@ -1200,7 +1297,7 @@ public sealed class PromptOverlayWindow : Window
             Canvas.SetTop(badge, cy - hDip / 2);
             _canvas.Children.Add(badge);
             double x0 = cx - wDip / 2, y0 = cy - hDip / 2;
-            _motion.Add(new Motion { X = x0, Y = y0, TX = x0, TY = y0, Stamp = (long)_clock.Elapsed.TotalMilliseconds });
+            _motion.Add(new Motion { X = x0, Y = y0, TX = x0, TY = y0, StampMs = s.Hits[i].Stamp * 1000.0 / Stopwatch.Frequency });
         }
     }
 
@@ -1208,7 +1305,7 @@ public sealed class PromptOverlayWindow : Window
     {
         if (_animating) return;
         _animating = true;
-        _lastFrameMs = _clock.Elapsed.TotalMilliseconds;
+        _lastFrameMs = NowMs();
         CompositionTarget.Rendering += OnFrame;
     }
 
@@ -1222,7 +1319,7 @@ public sealed class PromptOverlayWindow : Window
     /// <summary>Per display frame: glide each badge toward its (velocity-extrapolated) tracked position.</summary>
     void OnFrame(object sender, EventArgs e)
     {
-        double now = _clock.Elapsed.TotalMilliseconds;
+        double now = NowMs();
         double dt = Math.Clamp(now - _lastFrameMs, 0, 100);
         _lastFrameMs = now;
         double a = 1 - Math.Exp(-dt / SmoothTauMs);
@@ -1230,12 +1327,13 @@ public sealed class PromptOverlayWindow : Window
         for (int i = 0; i < _motion.Count && i < _canvas.Children.Count; i++)
         {
             var m = _motion[i];
-            double lead = Math.Min(now - m.Stamp, LeadMs);
+            // Extrapolate from the capture time to now (covers capture + processing + display latency), capped.
+            double lead = Math.Clamp(now - m.StampMs, 0, LeadMs);
             double px = m.TX + m.VX * lead, py = m.TY + m.VY * lead;
             m.X += (px - m.X) * a; m.Y += (py - m.Y) * a;
             var b = (UIElement)_canvas.Children[i];
             Canvas.SetLeft(b, m.X); Canvas.SetTop(b, m.Y);
-            if (Math.Abs(px - m.X) > 0.3 || Math.Abs(py - m.Y) > 0.3 || (now - m.Stamp < 150 && (m.VX != 0 || m.VY != 0))) moving = true;
+            if (Math.Abs(px - m.X) > 0.3 || Math.Abs(py - m.Y) > 0.3 || (now - m.StampMs < 150 && (m.VX != 0 || m.VY != 0))) moving = true;
         }
         if (!moving) StopAnimating(); // idle: no per-frame work while labels sit still
     }
