@@ -72,6 +72,7 @@ public partial class MainWindow : Window
         BuildGrid();
 
         _engine.StateChanged += () => Dispatcher.BeginInvoke(UpdateStatus);
+        InitPromptOverlay();
         _profiles = Profile.LoadAll();
         ProfileList.ItemsSource = _profiles;
         int idx = _profiles.FindIndex(p => p.Name == AppSettings.Instance.LastSelectedProfile);
@@ -212,12 +213,13 @@ public partial class MainWindow : Window
         if (Is(s.HotkeyVehicles)) return "Vehicles";
         if (Is(s.HotkeyMelee)) return "Melee";
         if (Is(s.HotkeyAiming)) return "Aiming";
+        if (Is(s.HotkeyTeach)) return "Teach overlay icon";
         return null;
     }
 
     static string HotkeyBadge(string role) => role switch
     {
-        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Stop" => "STOP", _ => "KEY"
+        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Stop" => "STOP", "Teach overlay icon" => "TEACH", _ => "KEY"
     };
 
     static string LockButtonText()
@@ -1192,7 +1194,7 @@ public partial class MainWindow : Window
         }
         if (selRole != null)
         {
-            string what = selRole == "Stop" ? "Stop hotkey" : selRole + " scenario hotkey";
+            string what = selRole == "Stop" ? "Stop hotkey" : selRole == "Teach overlay icon" ? "overlay icon-teaching hotkey" : selRole + " scenario hotkey";
             KbSelSub.Text = $"{InputNames.Pretty(_selKeyInput)} is the {what}. Change it in the Hotkeys panel below the keyboard.";
             return;
         }
@@ -1609,6 +1611,7 @@ public partial class MainWindow : Window
         RefreshFooter();
         RefreshKeyboardCaps();
         BuildKeyInspector();
+        UpdateOverlayHint();
     }
 
     void BuildHotkeysPanel()
@@ -1674,6 +1677,7 @@ public partial class MainWindow : Window
         AddItem("Aiming", false, false, () => s.HotkeyAiming, v => s.HotkeyAiming = v);
         AddItem("Lock / Unlock", false, true, () => s.HotkeyLock, v => s.HotkeyLock = v);
         AddItem("Stop", true, false, () => s.HotkeyStop, v => s.HotkeyStop = v);
+        AddItem("Teach overlay icon", false, false, () => s.HotkeyTeach, v => s.HotkeyTeach = v);
 
         string warn = _hkMsg;
         if (string.IsNullOrEmpty(warn) && clashes.Count > 0)
@@ -1877,6 +1881,10 @@ public partial class MainWindow : Window
             }
         };
         c1.Children.Add(procs);
+
+        // Button prompt overlay (draws the mapped key over the game's on-screen button prompts)
+        Card(sp, "BUTTON PROMPT OVERLAY", out var c4);
+        BuildOverlayCard(c4, AddCheck, AddSlider);
 
         // Updates & Driver Card in Tab 5
         Card(UpdatesPanel, "GITHUB AUTO-UPDATER & VIGEMBUS DRIVER", out var c3);
@@ -2238,6 +2246,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         SyncProfile();
+        ShutdownPromptOverlay();
         _engine.Dispose();
         try
         {

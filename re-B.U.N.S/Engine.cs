@@ -108,6 +108,10 @@ public sealed class Engine : IDisposable
     public string Error { get; private set; }
     public string ForegroundProcess { get; private set; } = "";
     public event Action StateChanged;
+    /// <summary>Raised (on the hook thread) when the teach hotkey is pressed while the engine is running.</summary>
+    public event Action TeachRequested;
+    /// <summary>Physical-pixel bounds of the monitor the mouse was locked to (set by SetLocked(true)).</summary>
+    public System.Drawing.Rectangle LockedMonitorBounds { get; private set; }
     public volatile Action<string> Capture;
 
     Profile _profile;
@@ -161,7 +165,7 @@ public sealed class Engine : IDisposable
     }
 
     // Cached hotkey VK codes (0 = disabled)
-    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkLock, _hkStop;
+    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkLock, _hkStop, _hkTeach;
     volatile bool _hkLockWin, _hkLockTilde, _hkStopCtrlAlt;
 
     static int HotkeyCode(string name)
@@ -183,6 +187,7 @@ public sealed class Engine : IDisposable
         _hkLockWin = s.LockAlsoWindowsKey || _hkLock == 0x5B || _hkLock == 0x5C;
         _hkStop = HotkeyCode(s.HotkeyStop);
         _hkStopCtrlAlt = s.StopRequiresCtrlAlt;
+        _hkTeach = HotkeyCode(s.HotkeyTeach);
     }
 
     public void SetProfile(Profile p)
@@ -268,6 +273,9 @@ public sealed class Engine : IDisposable
 
     public void ToggleLock() => SetLocked(!Locked);
 
+    /// <summary>Releases the mouse (Locked = false) so the user can interact with the desktop.</summary>
+    public void Unlock() => SetLocked(false);
+
     void SetLocked(bool v)
     {
         if (v && !Running) v = false;
@@ -292,6 +300,7 @@ public sealed class Engine : IDisposable
 
                 if (bounds.Width > 0 && bounds.Height > 0)
                 {
+                    LockedMonitorBounds = bounds;
                     cx = bounds.Left + bounds.Width / 2;
                     cy = bounds.Top + bounds.Height / 2;
                 }
@@ -299,7 +308,7 @@ public sealed class Engine : IDisposable
             catch
             {
                 int w = Native.GetSystemMetrics(0), h = Native.GetSystemMetrics(1);
-                if (w > 0 && h > 0) { cx = w / 2; cy = h / 2; }
+                if (w > 0 && h > 0) { cx = w / 2; cy = h / 2; LockedMonitorBounds = new System.Drawing.Rectangle(0, 0, w, h); }
             }
             _centerPt = new Native.POINT { X = cx, Y = cy };
             _lastPt = _centerPt;
@@ -421,6 +430,19 @@ public sealed class Engine : IDisposable
                 if (mode == UnlockMode.Hold) SetLocked(true);
             }
             return (IntPtr)1;
+        }
+
+        // Teach hotkey: capture a button-prompt icon for the overlay (works locked or unlocked while running)
+        int hkTeach = _hkTeach;
+        if (Running && hkTeach != 0 && code == hkTeach)
+        {
+            if (isDown)
+            {
+                bool first = !_swallowedDown[code];
+                _swallowedDown[code] = true;
+                if (first) { try { TeachRequested?.Invoke(); } catch { } }
+                return (IntPtr)1;
+            }
         }
 
         // Quick Scenario Switcher hotkeys: F1 (On Foot), F2 (Vehicles), F3 (Melee), F4 (Aiming)

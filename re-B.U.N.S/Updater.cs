@@ -35,16 +35,24 @@ public class AppSettings
     public bool LockAlsoWindowsKey { get; set; } = true;
     public string HotkeyStop { get; set; } = "Back";
     public bool StopRequiresCtrlAlt { get; set; } = true;
+    public string HotkeyTeach { get; set; } = "F9";
+
+    // Button prompt overlay (draws the mapped key on top of on-screen controller prompts)
+    public bool OverlayEnabled { get; set; } = false;
+    public string OverlayTargetProcess { get; set; } = ""; // "" = the screen the mouse is locked to
+    public double OverlayThreshold { get; set; } = 0.82;
+    public double OverlayBrightThreshold { get; set; } = 200; // gray level (0-255) a prompt glyph must exceed to be a candidate
+    public bool OverlayThoroughMode { get; set; } = false;   // full-frame matching, throttled to 3 scans/s
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool HotkeysAreDefault =>
         HotkeyOnFoot == "F1" && HotkeyVehicles == "F2" && HotkeyMelee == "F3" && HotkeyAiming == "F4" &&
-        HotkeyLock == "Oemtilde" && LockAlsoWindowsKey && HotkeyStop == "Back" && StopRequiresCtrlAlt;
+        HotkeyLock == "Oemtilde" && LockAlsoWindowsKey && HotkeyStop == "Back" && StopRequiresCtrlAlt && HotkeyTeach == "F9";
 
     public void ResetHotkeys()
     {
         HotkeyOnFoot = "F1"; HotkeyVehicles = "F2"; HotkeyMelee = "F3"; HotkeyAiming = "F4";
-        HotkeyLock = "Oemtilde"; LockAlsoWindowsKey = true; HotkeyStop = "Back"; StopRequiresCtrlAlt = true;
+        HotkeyLock = "Oemtilde"; LockAlsoWindowsKey = true; HotkeyStop = "Back"; StopRequiresCtrlAlt = true; HotkeyTeach = "F9";
     }
 
     static string FilePath => Path.Combine(
