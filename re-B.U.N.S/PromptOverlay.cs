@@ -1270,15 +1270,16 @@ public sealed class PromptOverlayWindow : Window
         catch (Exception ex) { PromptLog.Write("Overlay render failed", ex); }
     }
 
-    (string Text, bool Unmapped) LabelFor(PadTarget t, string scenario)
+    (string Text, bool Unmapped, List<string> Keys) LabelFor(PadTarget t, string scenario)
     {
         var all = _profile()?.Bindings?.Where(b => b.Target == t && !string.IsNullOrEmpty(b.Input)).ToList() ?? new List<Binding>();
         static bool IsAll(Binding b) => string.IsNullOrEmpty(b.Scenario) || b.Scenario.Equals("All", StringComparison.OrdinalIgnoreCase);
         var set = all.Where(b => !IsAll(b) && b.Scenario.Equals(scenario, StringComparison.OrdinalIgnoreCase)).ToList();
         if (set.Count == 0) set = all.Where(IsAll).ToList();
         if (set.Any(b => b.Activator == KeyActivator.Regular)) set = set.Where(b => b.Activator == KeyActivator.Regular).ToList();
-        if (set.Count == 0) return ("?", true);
-        return (string.Join(" / ", set.Select(b => b.Input).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).Select(InputNames.Pretty)), false);
+        if (set.Count == 0) return ("?", true, new List<string>());
+        var keys = set.Select(b => b.Input).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+        return (string.Join(" / ", keys), false, keys);
     }
 
     void Render(PromptSnapshot s)
@@ -1346,28 +1347,15 @@ public sealed class PromptOverlayWindow : Window
         _layoutSig = layoutSig;
 
         _canvas.Children.Clear();
-        var face = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
         for (int i = 0; i < s.Hits.Length; i++)
         {
             var r = s.Hits[i].Rect;
-            var (text, unmapped) = labels[i];
-            double hDip = Math.Max(22, r.Height) * k;
-            double font = Math.Max(11, hDip * 0.52);
-            Brush brush = unmapped ? Amber : Brushes.White;
-            var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, font, brush, ppd);
-            double wDip = Math.Max(Math.Max(r.Width * k, hDip), ft.Width + hDip * 0.5);
+            var (_, unmapped, keys) = labels[i];
+            double hDip = Math.Max(22, r.Height * 1.05) * k;
+            // Keyboard keycaps / mouse icons for the mapped inputs, centred on the controller icon.
+            var badge = KeyIcons.Build(keys, hDip, unmapped, ppd);
+            double wDip = badge.Width;
             double cx = s.Hits[i].Cx * k, cy = s.Hits[i].Cy * k;
-            var badge = new Border
-            {
-                Width = wDip, Height = hDip,
-                CornerRadius = new CornerRadius(Math.Max(5, hDip * 0.28)),
-                Background = BadgeBg, BorderBrush = BadgeBorder, BorderThickness = new Thickness(1.5),
-                Child = new TextBlock
-                {
-                    Text = text, Foreground = brush, FontFamily = face.FontFamily, FontWeight = FontWeights.Bold, FontSize = font,
-                    HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-                }
-            };
             Canvas.SetLeft(badge, cx - wDip / 2);
             Canvas.SetTop(badge, cy - hDip / 2);
             _canvas.Children.Add(badge);
