@@ -970,8 +970,9 @@ public sealed class PromptDetector : IDisposable
 
     const double WinMargin = 0.05; // the winning button must beat the best different button by this much
     // D-pad icons carry little detail (one white arm on a plain grey cross), so they get extra checks.
-    // Tuned offline on a prompt-free cluttered scene (76 false D-pads -> 0) without losing real icons.
-    const double DpadLevelGateRough = 40, DpadLevelGate = 25, DpadMinScore = 0.80;
+    // Tuned on a live 1080p capture of the stream (real D-pads differ from the template by 11-22 levels after
+    // compression) and a prompt-free cluttered scene (stays at 0 false D-pads).
+    const double DpadLevelGateRough = 45, DpadLevelGate = 30, DpadMinScore = 0.80;
 
     static bool IsDpad(Tpl t) => t.Icon.Target is PadTarget.DUp or PadTarget.DDown or PadTarget.DLeft or PadTarget.DRight;
 
@@ -1053,7 +1054,17 @@ public sealed class PromptDetector : IDisposable
         if (t.Blob.Width < 5 || t.Blob.Height < 5) return false;
         // Both boxes were dilated by the same 5x5 kernel (+4 px); compare the undilated sizes.
         double sx = (box.Width - 4.0) / (t.Blob.Width - 4.0), sy = (box.Height - 4.0) / (t.Blob.Height - 4.0);
-        if (sx <= 0 || sy <= 0 || Math.Max(sx, sy) / Math.Min(sx, sy) > MaxAspectDiff) return false;
+        if (sx <= 0 || sy <= 0) return false;
+        if (IsDpad(t))
+        {
+            // A D-pad's bright part is one small arm (~7x9 px at 1080p, half res): one pixel of stream blur on a
+            // side swings its aspect ratio a lot. Only reject if the shapes disagree beyond +-1 px per side.
+            double sxLo = (box.Width - 5.0) / (t.Blob.Width - 4.0), sxHi = (box.Width - 3.0) / (t.Blob.Width - 4.0);
+            double syLo = (box.Height - 5.0) / (t.Blob.Height - 4.0), syHi = (box.Height - 3.0) / (t.Blob.Height - 4.0);
+            double gap = sxLo > syHi ? sxLo / Math.Max(1e-6, syHi) : syLo > sxHi ? syLo / Math.Max(1e-6, sxHi) : 1.0;
+            if (gap > MaxAspectDiff) return false;
+        }
+        else if (Math.Max(sx, sy) / Math.Min(sx, sy) > MaxAspectDiff) return false;
         scale = Math.Sqrt(sx * sy);
         return scale >= MinScale && scale <= MaxScale;
     }
