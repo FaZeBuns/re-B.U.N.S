@@ -189,9 +189,9 @@ public partial class MainWindow
             _ovSaveTimer?.Start();
         });
         addCheck(c, "Thorough mode (slower, max 3 scans/s — for icons that are not bright)", s.OverlayThoroughMode, v => { s.OverlayThoroughMode = v; s.Save(); });
-        addSlider(c, "Match sensitivity (higher = stricter)", 0.6, 0.95, Math.Clamp(s.OverlayThreshold, 0.6, 0.95), v =>
+        addSlider(c, "Match sensitivity (higher = stricter)", 0.55, 0.95, Math.Clamp(s.OverlayMatchScore, 0.55, 0.95), v =>
         {
-            s.OverlayThreshold = v;
+            s.OverlayMatchScore = v;
             _ovSaveTimer?.Stop();
             _ovSaveTimer?.Start(); // debounce disk writes while dragging
         });

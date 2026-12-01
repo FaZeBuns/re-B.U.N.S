@@ -238,7 +238,7 @@ public sealed record PromptSnapshot(Drw.Rectangle TargetRect, PromptHit[] Hits, 
 public sealed class PromptDetector : IDisposable
 {
     const double KeepMargin = 0.08; // score margin that keeps an already-shown label alive
-    const int BudgetMs = 125, ThoroughBudgetMs = 334, HoldMs = 450,  MaxHitsPerTemplate = 3, MaxCandidates = 150;
+    const int BudgetMs = 200, ThoroughBudgetMs = 334, HoldMs = 450,  MaxHitsPerTemplate = 3, MaxCandidates = 150;
     const double ScanScale = 0.5;
     const int TrackIntervalMs = 33; // fast tracking of shown labels between full scans (~30/s)
     const int MaxTracked = 6, JumpFactor = 4; // a button's label may jump up to 4 icon-sizes between full scans
@@ -247,11 +247,26 @@ public sealed class PromptDetector : IDisposable
     {
         public PromptIcon Icon;
         public Cv.Mat Full;      // grayscale, as taught
+        public Cv.Mat Mask;      // 255 = icon pixel, 0 = transparent (from the PNG's alpha); null = whole crop
         public Cv.Mat Scaled;    // scaled for the current target height (and the 0.5 scan scale)
+        public Cv.Mat ScaledMask;
         public Cv.Mat Result = new();
+        // Bright-blob signature, measured on the template at scan scale (0.5) exactly like a frame is processed:
+        // bounding box of its largest bright blob. Lets one template match an icon of ANY on-screen size.
+        public Cv.Rect Blob;
+        public readonly Dictionary<int, STpl> ByScale = new(); // key = round(scale * ScaleSteps), at scan scale
+        public readonly Dictionary<int, STpl> FullByScale = new(); // same keys, full resolution
     }
 
-    sealed class Track { public PadTarget Target; public Drw.Rectangle Rect; public long Last; public Tpl Tpl; }
+    /// <summary>A template resized for matching, with its mask (null = no transparency). Owned by its Tpl.</summary>
+    sealed class STpl
+    {
+        public Cv.Mat Img, Mask;
+        public bool FullRes; // true: sized for the full-resolution frame; false: for the 0.5 scan scale
+        public bool Alive => Img != null && !Img.IsDisposed;
+    }
+
+    sealed class Track { public PadTarget Target; public Drw.Rectangle Rect; public long Last; public Tpl Tpl; public STpl S; }
 
     readonly Engine _engine;
     readonly PromptIconStore _store;
@@ -264,7 +279,7 @@ public sealed class PromptDetector : IDisposable
     Drw.Bitmap _bmp;
     Drw.Graphics _gfx;
     readonly Cv.Mat _gray = new(), _small = new(), _bin = new(), _res = new();
-    readonly Cv.Mat _kernel = Cv.Cv2.GetStructuringElement(Cv.MorphShapes.Rect, new Cv.Size(3, 3));
+    readonly Cv.Mat _kernel = Cv.Cv2.GetStructuringElement(Cv.MorphShapes.Rect, new Cv.Size(5, 5));
 
     List<Tpl> _tpls = new();
     int _tplHeight = -1;
@@ -447,7 +462,10 @@ public sealed class PromptDetector : IDisposable
         foreach (var t in _tpls)
         {
             t.Scaled?.Dispose(); t.Scaled = null;
-            if (!scaledOnly) { t.Full?.Dispose(); t.Result?.Dispose(); }
+            t.ScaledMask?.Dispose(); t.ScaledMask = null;
+            foreach (var st in t.ByScale.Values.Concat(t.FullByScale.Values)) { st?.Img?.Dispose(); st?.Mask?.Dispose(); }
+            t.ByScale.Clear(); t.FullByScale.Clear();
+            if (!scaledOnly) { t.Full?.Dispose(); t.Mask?.Dispose(); t.Result?.Dispose(); }
         }
         if (!scaledOnly) _tpls = new();
     }
@@ -462,16 +480,31 @@ public sealed class PromptDetector : IDisposable
             try
             {
                 var bytes = File.ReadAllBytes(PromptIconStore.PathOf(icon));
-                var m = Cv.Cv2.ImDecode(bytes, Cv.ImreadModes.Grayscale);
-                if (m.Empty() || m.Width < 4 || m.Height < 4) { m.Dispose(); continue; }
-                Cv.Cv2.MeanStdDev(m, out _, out var sd);
-                if (sd.Val0 < 1.0) { m.Dispose(); continue; } // flat template cannot be matched with normalized correlation
-                list.Add(new Tpl { Icon = icon, Full = m });
+                using var raw = Cv.Cv2.ImDecode(bytes, Cv.ImreadModes.Unchanged);
+                if (raw.Empty() || raw.Width < 4 || raw.Height < 4) continue;
+                var m = new Cv.Mat();
+                Cv.Mat mask = null;
+                if (raw.Channels() == 4)
+                {
+                    // Transparent background (e.g. icons cut out of the game's controls screen): match icon pixels only.
+                    Cv.Cv2.CvtColor(raw, m, Cv.ColorConversionCodes.BGRA2GRAY);
+                    using var alpha = raw.ExtractChannel(3);
+                    mask = new Cv.Mat();
+                    Cv.Cv2.Threshold(alpha, mask, 127, 255, Cv.ThresholdTypes.Binary);
+                    if (Cv.Cv2.CountNonZero(mask) == mask.Width * mask.Height) { mask.Dispose(); mask = null; } // fully opaque
+                }
+                else if (raw.Channels() == 3) Cv.Cv2.CvtColor(raw, m, Cv.ColorConversionCodes.BGR2GRAY);
+                else raw.CopyTo(m);
+                Cv.Scalar sdm;
+                if (mask != null) Cv.Cv2.MeanStdDev(m, out _, out sdm, mask); else Cv.Cv2.MeanStdDev(m, out _, out sdm);
+                if (sdm.Val0 < 1.0) { m.Dispose(); mask?.Dispose(); continue; } // flat template cannot be matched with normalized correlation
+                list.Add(new Tpl { Icon = icon, Full = m, Mask = mask });
             }
             catch (Exception ex) { PromptLog.Write($"Failed to load icon {icon.File}", ex); }
         }
         _tpls = list;
         _tplHeight = -1;
+        _blobThr = -1;
     }
 
     void BuildScaledTemplates(int targetH)
@@ -485,11 +518,12 @@ public sealed class PromptDetector : IDisposable
             var m = new Cv.Mat();
             Cv.Cv2.Resize(t.Full, m, new Cv.Size(w, h), 0, 0, sc < 1 ? Cv.InterpolationFlags.Area : Cv.InterpolationFlags.Linear);
             t.Scaled = m;
+            t.ScaledMask?.Dispose(); t.ScaledMask = t.Mask == null ? null : ResizeMask(t.Mask, w, h);
         }
         _tplHeight = targetH;
     }
 
-    readonly record struct Hit(Tpl Tpl, Drw.Rectangle Rect, double Score);
+    readonly record struct Hit(Tpl Tpl, Drw.Rectangle Rect, double Score, STpl S);
     readonly List<Hit> _hits = new(), _kept = new();
     readonly List<(Cv.Rect Box, double Dist)> _cands = new();
     bool _loggedCandCap;
@@ -523,7 +557,7 @@ public sealed class PromptDetector : IDisposable
         long c1 = Stopwatch.GetTimestamp();
 
         var set = AppSettings.Instance;
-        double thr = Math.Clamp(set.OverlayThreshold, 0.3, 0.99);
+        double thr = Math.Clamp(set.OverlayMatchScore, 0.3, 0.99);
         bool thorough = set.OverlayThoroughMode;
         ThoroughActive = thorough;
         // Hysteresis: match at a slightly lower score so a label that's already showing survives stream
@@ -577,7 +611,7 @@ public sealed class PromptDetector : IDisposable
                 if (d <= lim * lim * 2 && d < bestD) { best = c; bestD = d; }
             }
             if (best == null) { pending.Add(hit); continue; }
-            _claimed.Add(best); MoveTo(best, hit.Rect); best.Tpl = hit.Tpl; best.Last = now;
+            _claimed.Add(best); MoveTo(best, hit.Rect); best.Tpl = hit.Tpl; best.S = hit.S; best.Last = now;
         }
         foreach (var hit in pending)
         {
@@ -589,9 +623,9 @@ public sealed class PromptDetector : IDisposable
                 int d = Dist2(c.Rect, hit.Rect);
                 if (d <= jump * jump && d < bestD) { best = c; bestD = d; }
             }
-            if (best != null) { _claimed.Add(best); best.Rect = hit.Rect; best.Tpl = hit.Tpl; best.Last = now; continue; }
+            if (best != null) { _claimed.Add(best); best.Rect = hit.Rect; best.Tpl = hit.Tpl; best.S = hit.S; best.Last = now; continue; }
             if (hit.Score < thr) continue; // weak hit: may keep an existing label alive, never start one
-            var tr = new Track { Target = hit.Tpl.Icon.Target, Rect = hit.Rect, Tpl = hit.Tpl, Last = now };
+            var tr = new Track { Target = hit.Tpl.Icon.Target, Rect = hit.Rect, Tpl = hit.Tpl, S = hit.S, Last = now };
             _tracks.Add(tr); _claimed.Add(tr);
         }
         _tracks.RemoveAll(t => now - t.Last > HoldMs);
@@ -613,7 +647,7 @@ public sealed class PromptDetector : IDisposable
     {
         var r = _target;
         if (_tracks.Count == 0 || r.IsEmpty) return;
-        double thrKeep = Math.Max(0.3, Math.Clamp(AppSettings.Instance.OverlayThreshold, 0.3, 0.99) - KeepMargin);
+        double thrKeep = Math.Max(0.3, Math.Clamp(AppSettings.Instance.OverlayMatchScore, 0.3, 0.99) - KeepMargin);
         var bounds = new Drw.Rectangle(0, 0, r.Width, r.Height);
 
         // Search window per label: its rect grown by one icon size on every side (follows ~30 icon-widths/s).
@@ -622,11 +656,12 @@ public sealed class PromptDetector : IDisposable
         foreach (var tr in _tracks)
         {
             if (_trkRois.Count >= MaxTracked) break;
-            var tpl = tr.Tpl?.Scaled;
-            if (tpl == null || tpl.IsDisposed) continue;
+            if (tr.S == null || !tr.S.Alive) continue;
+            var tpl = tr.S.Img;
             int pad = Math.Max(tr.Rect.Width, tr.Rect.Height);
             var roi = Drw.Rectangle.Intersect(Drw.Rectangle.Inflate(tr.Rect, pad, pad), bounds);
-            if (roi.Width * ScanScale < tpl.Width + 1 || roi.Height * ScanScale < tpl.Height + 1) continue;
+            double k = tr.S.FullRes ? 1.0 : ScanScale;
+            if (roi.Width * k < tpl.Width + 1 || roi.Height * k < tpl.Height + 1) continue;
             _trkRois.Add((tr, roi));
             union = union.IsEmpty ? roi : Drw.Rectangle.Union(union, roi);
         }
@@ -670,13 +705,18 @@ public sealed class PromptDetector : IDisposable
 
     void FollowIcon(Track tr, Drw.Rectangle roi, Cv.Mat grayRoi, double thrKeep, long now)
     {
-        var tpl = tr.Tpl.Scaled;
-        Cv.Cv2.Resize(grayRoi, _trkSmall, new Cv.Size(), ScanScale, ScanScale, Cv.InterpolationFlags.Area);
-        if (_trkSmall.Width < tpl.Width || _trkSmall.Height < tpl.Height) return;
-        Cv.Cv2.MatchTemplate(_trkSmall, tpl, _trkRes, Cv.TemplateMatchModes.CCoeffNormed);
-        Cv.Cv2.MinMaxLoc(_trkRes, out _, out double score, out _, out Cv.Point loc);
+        var tpl = tr.S.Img;
+        double k = tr.S.FullRes ? 1.0 : ScanScale;
+        var img = grayRoi;
+        if (!tr.S.FullRes)
+        {
+            Cv.Cv2.Resize(grayRoi, _trkSmall, new Cv.Size(), ScanScale, ScanScale, Cv.InterpolationFlags.Area);
+            img = _trkSmall;
+        }
+        if (img.Width < tpl.Width || img.Height < tpl.Height) return;
+        double score = BestMatch(img, tr.S, _trkRes, out Cv.Point loc);
         if (score < thrKeep) return; // not found here: the label holds for HoldMs, the next full scan decides
-        MoveTo(tr, new Drw.Rectangle(roi.X + (int)(loc.X / ScanScale), roi.Y + (int)(loc.Y / ScanScale), tr.Rect.Width, tr.Rect.Height));
+        MoveTo(tr, new Drw.Rectangle(roi.X + (int)(loc.X / k), roi.Y + (int)(loc.Y / k), tr.Rect.Width, tr.Rect.Height));
         tr.Last = now;
     }
 
@@ -700,50 +740,200 @@ public sealed class PromptDetector : IDisposable
     }
 
     /// <summary>Fast path: icons are bright glyphs, so only match templates around bright blobs of roughly icon size.</summary>
+    readonly List<(Tpl T, int Q, double S)> _rough = new();
+    readonly Dictionary<PadTarget, (double S, Drw.Rectangle R, Tpl T, int Q)> _per = new();
+
+    /// <summary>
+    /// Fast path. 1) bright blobs at scan scale; 2) per blob, every template whose bright-blob shape fits gets a
+    /// rough masked match at scan scale (one size); 3) the 3 best get a full-resolution masked match at 3 sizes;
+    /// 4) the best button wins if it scores &gt;= thr and beats the best *different* button by WinMargin.
+    /// Tested offline on the game's controls screen at 70% / 130% and pasted over noise: 13-14 of 16 icons found,
+    /// none misidentified.
+    /// </summary>
     void MatchBright(double thr, double bright)
     {
+        if (bright != _blobThr) ComputeBlobs(bright);
         Cv.Cv2.Threshold(_small, _bin, bright, 255, Cv.ThresholdTypes.Binary);
-        Cv.Cv2.Dilate(_bin, _bin, _kernel); // join glyph strokes into one blob
+        Cv.Cv2.Dilate(_bin, _bin, _kernel); // join glyph strokes / letter-split shapes into one blob
         Cv.Cv2.FindContours(_bin, out Cv.Point[][] contours, out Cv.HierarchyIndex[] _, Cv.RetrievalModes.External, Cv.ContourApproximationModes.ApproxSimple);
 
         _cands.Clear();
         foreach (var c in contours)
         {
-            var b = Cv.Cv2.BoundingRect(c);
+            var box = Cv.Cv2.BoundingRect(c);
+            if (box.Width < 5 || box.Height < 5) continue;
             double best = double.MaxValue;
             foreach (var t in _tpls)
-            {
-                var tp = t.Scaled;
-                if (tp == null || !Fits(tp, b.Width, b.Height)) continue;
-                double d = Math.Abs(Math.Log((double)b.Width / tp.Width)) + Math.Abs(Math.Log((double)b.Height / tp.Height));
-                if (d < best) best = d;
-            }
-            if (best < double.MaxValue) _cands.Add((b, best));
+                if (BlobScale(t, box, out double sc)) best = Math.Min(best, Math.Abs(Math.Log(sc)));
+            if (best < double.MaxValue) _cands.Add((box, best));
         }
         if (_cands.Count > MaxCandidates)
         {
-            if (!_loggedCandCap) { _loggedCandCap = true; PromptLog.Write($"{_cands.Count} bright candidates; keeping the {MaxCandidates} closest to icon size (lower the brightness threshold sensitivity or use a darker scene if this repeats)."); }
-            _cands.Sort((a, b) => a.Dist.CompareTo(b.Dist));
+            if (!_loggedCandCap) { _loggedCandCap = true; PromptLog.Write($"{_cands.Count} bright candidates; keeping the {MaxCandidates} most icon-like (raise the brightness threshold if this repeats)."); }
+            _cands.Sort((x, y) => x.Dist.CompareTo(y.Dist));
             _cands.RemoveRange(MaxCandidates, _cands.Count - MaxCandidates);
         }
 
         foreach (var (box, _) in _cands)
         {
+            // Stage 1: rough ranking at scan scale.
+            _rough.Clear();
             foreach (var t in _tpls)
             {
-                var tp = t.Scaled;
-                if (tp == null || !Fits(tp, box.Width, box.Height)) continue;
-                int px = (int)Math.Round(tp.Width * 0.35), py = (int)Math.Round(tp.Height * 0.35);
-                int x0 = Math.Max(0, box.X - px), y0 = Math.Max(0, box.Y - py);
-                int x1 = Math.Min(_small.Width, box.X + box.Width + px), y1 = Math.Min(_small.Height, box.Y + box.Height + py);
-                if (tp.Width > x1 - x0 || tp.Height > y1 - y0) continue;
-                using var roi = new Cv.Mat(_small, new Cv.Rect(x0, y0, x1 - x0, y1 - y0));
-                Cv.Cv2.MatchTemplate(roi, tp, _res, Cv.TemplateMatchModes.CCoeffNormed);
-                Cv.Cv2.MinMaxLoc(_res, out double minV, out double maxV, out Cv.Point minL, out Cv.Point maxL);
-                if (!(maxV >= thr)) continue;
-                _hits.Add(new Hit(t, new Drw.Rectangle((int)((x0 + maxL.X) / ScanScale), (int)((y0 + maxL.Y) / ScanScale),
-                    (int)(tp.Width / ScanScale), (int)(tp.Height / ScanScale)), maxV));
+                if (!BlobScale(t, box, out double sc)) continue;
+                int q = (int)Math.Round(sc * ScaleSteps);
+                var st = ScaledAt(t, q);
+                if (st == null) continue;
+                double sq = (double)q / ScaleSteps;
+                int ex = box.X - (int)Math.Round(t.Blob.X * sq), ey = box.Y - (int)Math.Round(t.Blob.Y * sq);
+                var roiR = Clamp(new Cv.Rect(ex - 2, ey - 2, st.Img.Width + 4, st.Img.Height + 4), _small);
+                if (roiR.Width < st.Img.Width || roiR.Height < st.Img.Height) continue;
+                using var roi = new Cv.Mat(_small, roiR);
+                _rough.Add((t, q, BestMatch(roi, st, _res, out _)));
             }
+            if (_rough.Count == 0) continue;
+            _rough.Sort((x, y) => y.S.CompareTo(x.S));
+
+            // Stage 2: full resolution, 3 sizes, best 3 templates.
+            _per.Clear();
+            for (int i = 0; i < Math.Min(3, _rough.Count); i++)
+            {
+                var (t, q0, _) = _rough[i];
+                for (int q = q0 - 1; q <= q0 + 1; q++)
+                {
+                    var st = FullAt(t, q);
+                    if (st == null) continue;
+                    double sq = (double)q / ScaleSteps;
+                    int ex = (int)Math.Round((box.X - t.Blob.X * sq) / ScanScale), ey = (int)Math.Round((box.Y - t.Blob.Y * sq) / ScanScale);
+                    int px = Math.Max(3, (int)Math.Round(st.Img.Width * 0.3)), py = Math.Max(3, (int)Math.Round(st.Img.Height * 0.3));
+                    var roiR = Clamp(new Cv.Rect(ex - px, ey - py, st.Img.Width + 2 * px, st.Img.Height + 2 * py), _gray);
+                    if (roiR.Width < st.Img.Width || roiR.Height < st.Img.Height) continue;
+                    using var roi = new Cv.Mat(_gray, roiR);
+                    double v = BestMatch(roi, st, _res, out Cv.Point l);
+                    var target = t.Icon.Target;
+                    if (!_per.TryGetValue(target, out var cur) || v > cur.S)
+                        _per[target] = (v, new Drw.Rectangle(roiR.X + l.X, roiR.Y + l.Y, st.Img.Width, st.Img.Height), t, q);
+                }
+            }
+            if (_per.Count == 0) continue;
+            var top = _per.OrderByDescending(kv => kv.Value.S).First();
+            double second = _per.Where(kv => kv.Key != top.Key).Select(kv => kv.Value.S).DefaultIfEmpty(0).Max();
+            if (!(top.Value.S >= thr) || top.Value.S - second < WinMargin) continue;
+            // Tracking follows the icon at full resolution with the exact template size that won.
+            var trackTpl = FullAt(top.Value.T, top.Value.Q);
+            if (trackTpl == null) continue;
+            _hits.Add(new Hit(top.Value.T, top.Value.R, top.Value.S, trackTpl));
+        }
+    }
+
+    const double WinMargin = 0.05; // the winning button must beat the best different button by this much
+
+    static Cv.Rect Clamp(Cv.Rect r, Cv.Mat m)
+    {
+        int x0 = Math.Max(0, r.X), y0 = Math.Max(0, r.Y);
+        int x1 = Math.Min(m.Width, r.X + r.Width), y1 = Math.Min(m.Height, r.Y + r.Height);
+        return new Cv.Rect(x0, y0, Math.Max(0, x1 - x0), Math.Max(0, y1 - y0));
+    }
+
+    /// <summary>Template (and mask) at full resolution x q/ScaleSteps, cached. Null when too small.</summary>
+    STpl FullAt(Tpl t, int q)
+    {
+        if (t.FullByScale.TryGetValue(q, out var st)) return st;
+        double sc = (double)q / ScaleSteps;
+        int w = (int)Math.Round(t.Full.Width * sc), h = (int)Math.Round(t.Full.Height * sc);
+        if (w < 8 || h < 8) { t.FullByScale[q] = null; return null; }
+        var m = new Cv.Mat();
+        Cv.Cv2.Resize(t.Full, m, new Cv.Size(w, h), 0, 0, sc < 1 ? Cv.InterpolationFlags.Area : Cv.InterpolationFlags.Linear);
+        st = new STpl { Img = m, Mask = t.Mask == null ? null : ResizeMask(t.Mask, w, h), FullRes = true };
+        t.FullByScale[q] = st;
+        return st;
+    }
+
+    const int ScaleSteps = 20;          // sizes are quantized to 5% steps (one cached template per step)
+    const double MinScale = 0.3, MaxScale = 3.0, MaxAspectDiff = 1.5;
+    double _blobThr = -1;
+
+    /// <summary>Normalized match (masked when the icon has transparency). Returns the best score and its location.</summary>
+    static double BestMatch(Cv.Mat img, STpl st, Cv.Mat res, out Cv.Point loc)
+    {
+        if (st.Mask != null) Cv.Cv2.MatchTemplate(img, st.Img, res, Cv.TemplateMatchModes.CCoeffNormed, st.Mask);
+        else Cv.Cv2.MatchTemplate(img, st.Img, res, Cv.TemplateMatchModes.CCoeffNormed);
+        if (st.Mask != null) SanitizeScores(res);
+        Cv.Cv2.MinMaxLoc(res, out _, out double max, out _, out loc);
+        return max;
+    }
+
+    /// <summary>Masked correlation can produce NaN/inf on perfectly flat patches; treat those as "no match".</summary>
+    static void SanitizeScores(Cv.Mat res)
+    {
+        Cv.Cv2.PatchNaNs(res, 0);
+        Cv.Cv2.Threshold(res, res, 1.0, 0, Cv.ThresholdTypes.TozeroInv); // > 1 (inf) -> 0
+    }
+
+    static Cv.Mat ResizeMask(Cv.Mat mask, int w, int h)
+    {
+        var m = new Cv.Mat();
+        Cv.Cv2.Resize(mask, m, new Cv.Size(w, h), 0, 0, Cv.InterpolationFlags.Nearest);
+        return m;
+    }
+
+    /// <summary>Scale at which template <paramref name="t"/>'s bright blob would look like <paramref name="box"/>; false if the shapes disagree.</summary>
+    static bool BlobScale(Tpl t, Cv.Rect box, out double scale)
+    {
+        scale = 0;
+        if (t.Blob.Width < 5 || t.Blob.Height < 5) return false;
+        // Both boxes were dilated by the same 5x5 kernel (+4 px); compare the undilated sizes.
+        double sx = (box.Width - 4.0) / (t.Blob.Width - 4.0), sy = (box.Height - 4.0) / (t.Blob.Height - 4.0);
+        if (sx <= 0 || sy <= 0 || Math.Max(sx, sy) / Math.Min(sx, sy) > MaxAspectDiff) return false;
+        scale = Math.Sqrt(sx * sy);
+        return scale >= MinScale && scale <= MaxScale;
+    }
+
+    /// <summary>Template (and mask) resized to scan scale x q/ScaleSteps, cached. Null when too small to match reliably.</summary>
+    STpl ScaledAt(Tpl t, int q)
+    {
+        if (t.ByScale.TryGetValue(q, out var st)) return st;
+        double sc = ScanScale * q / ScaleSteps;
+        int w = (int)Math.Round(t.Full.Width * sc), h = (int)Math.Round(t.Full.Height * sc);
+        if (w < 6 || h < 6) { t.ByScale[q] = null; return null; }
+        var m = new Cv.Mat();
+        Cv.Cv2.Resize(t.Full, m, new Cv.Size(w, h), 0, 0, sc < 1 ? Cv.InterpolationFlags.Area : Cv.InterpolationFlags.Linear);
+        st = new STpl { Img = m, Mask = t.Mask == null ? null : ResizeMask(t.Mask, w, h) };
+        t.ByScale[q] = st;
+        return st;
+    }
+
+    /// <summary>Measures each template's largest bright blob at scan scale, processed exactly like a frame.</summary>
+    void ComputeBlobs(double bright)
+    {
+        _blobThr = bright;
+        foreach (var t in _tpls)
+        {
+            t.Blob = default;
+            const int pad = 6; // full-res pixels; keeps the 5x5 dilation from being clipped at the template edge
+            using var fullP = new Cv.Mat();
+            Cv.Cv2.CopyMakeBorder(t.Full, fullP, pad, pad, pad, pad, Cv.BorderTypes.Constant, Cv.Scalar.All(0));
+            using var small = new Cv.Mat();
+            using var bin = new Cv.Mat();
+            Cv.Cv2.Resize(fullP, small, new Cv.Size(), ScanScale, ScanScale, Cv.InterpolationFlags.Area);
+            Cv.Cv2.Threshold(small, bin, bright, 255, Cv.ThresholdTypes.Binary);
+            if (t.Mask != null)
+            {
+                using var maskP = new Cv.Mat();
+                Cv.Cv2.CopyMakeBorder(t.Mask, maskP, pad, pad, pad, pad, Cv.BorderTypes.Constant, Cv.Scalar.All(0));
+                using var ms = ResizeMask(maskP, small.Width, small.Height);
+                Cv.Cv2.BitwiseAnd(bin, ms, bin); // transparent pixels never count as bright
+            }
+            Cv.Cv2.Dilate(bin, bin, _kernel);
+            Cv.Cv2.FindContours(bin, out Cv.Point[][] cs, out Cv.HierarchyIndex[] _, Cv.RetrievalModes.External, Cv.ContourApproximationModes.ApproxSimple);
+            double bestArea = 0;
+            foreach (var c in cs)
+            {
+                var r = Cv.Cv2.BoundingRect(c);
+                if (r.Width * r.Height > bestArea) { bestArea = r.Width * r.Height; t.Blob = r; }
+            }
+            t.Blob.X -= (int)(pad * ScanScale); t.Blob.Y -= (int)(pad * ScanScale); // back to unpadded template coords
+            if (bestArea == 0) PromptLog.Write($"Icon {t.Icon.File} has no part brighter than {bright:0}; it can only be found in thorough mode.");
         }
     }
 
@@ -754,14 +944,16 @@ public sealed class PromptDetector : IDisposable
         {
             var tpl = t.Scaled;
             if (tpl == null || tpl.Width >= _small.Width || tpl.Height >= _small.Height) continue;
-            Cv.Cv2.MatchTemplate(_small, tpl, t.Result, Cv.TemplateMatchModes.CCoeffNormed);
+            var st = new STpl { Img = tpl, Mask = t.ScaledMask };
+            Cv.Cv2.MatchTemplate(_small, tpl, t.Result, Cv.TemplateMatchModes.CCoeffNormed, st.Mask ?? new Cv.Mat());
+            SanitizeScores(t.Result);
             for (int k = 0; k < MaxHitsPerTemplate; k++)
             {
                 Cv.Cv2.MinMaxLoc(t.Result, out double minV, out double maxV, out Cv.Point minL, out Cv.Point maxL);
                 if (!(maxV >= thr)) break;
                 _hits.Add(new Hit(t,
                     new Drw.Rectangle((int)(maxL.X / ScanScale), (int)(maxL.Y / ScanScale), (int)(tpl.Width / ScanScale), (int)(tpl.Height / ScanScale)),
-                    maxV));
+                    maxV, st));
                 // Non-max suppression: blank out the area around this hit and look for another one.
                 int bx = Math.Max(0, maxL.X - tpl.Width / 2), by = Math.Max(0, maxL.Y - tpl.Height / 2);
                 int bw = Math.Min(t.Result.Width - bx, tpl.Width * 2), bh = Math.Min(t.Result.Height - by, tpl.Height * 2);
