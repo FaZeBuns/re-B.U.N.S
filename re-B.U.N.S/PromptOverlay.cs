@@ -240,7 +240,7 @@ public sealed class PromptDetector : IDisposable
     const double KeepMargin = 0.08; // score margin that keeps an already-shown label alive
     const int BudgetMs = 200, ThoroughBudgetMs = 334, HoldMs = 450,  MaxHitsPerTemplate = 3, MaxCandidates = 150;
     const double ScanScale = 0.5;
-    const int TrackIntervalMs = 33; // fast tracking of shown labels between full scans (~30/s)
+    const int TrackIntervalMs = 16; // fast tracking of shown labels between full scans (~60/s)
     const int MaxTracked = 6, JumpFactor = 4; // a button's label may jump up to 4 icon-sizes between full scans
 
     sealed class Tpl
@@ -583,8 +583,8 @@ public sealed class PromptDetector : IDisposable
 
     static void MoveTo(Track tr, Drw.Rectangle rect)
     {
-        // Ignore sub-2px jitter so the overlay is not re-laid-out needlessly.
-        if (Math.Abs(tr.Rect.X - rect.X) > 2 || Math.Abs(tr.Rect.Y - rect.Y) > 2 ||
+        // Ignore 1px jitter (the overlay animates between positions, so small real moves should pass).
+        if (Math.Abs(tr.Rect.X - rect.X) > 1 || Math.Abs(tr.Rect.Y - rect.Y) > 1 ||
             Math.Abs(tr.Rect.Width - rect.Width) > 3 || Math.Abs(tr.Rect.Height - rect.Height) > 3)
             tr.Rect = rect;
     }
@@ -786,6 +786,9 @@ public sealed class PromptDetector : IDisposable
                 if (st == null) continue;
                 double sq = (double)q / ScaleSteps;
                 int ex = box.X - (int)Math.Round(t.Blob.X * sq), ey = box.Y - (int)Math.Round(t.Blob.Y * sq);
+                // D-pad icons are one small white arm on a plain grey cross: almost any small bright square in the
+                // game has that shape and correlates well. Their absolute grey/white levels must match too.
+                if (IsDpad(t) && LevelDiff(_small, ex, ey, st, 1) > DpadLevelGateRough) continue;
                 var roiR = Clamp(new Cv.Rect(ex - 2, ey - 2, st.Img.Width + 4, st.Img.Height + 4), _small);
                 if (roiR.Width < st.Img.Width || roiR.Height < st.Img.Height) continue;
                 using var roi = new Cv.Mat(_small, roiR);
@@ -810,6 +813,7 @@ public sealed class PromptDetector : IDisposable
                     if (roiR.Width < st.Img.Width || roiR.Height < st.Img.Height) continue;
                     using var roi = new Cv.Mat(_gray, roiR);
                     double v = BestMatch(roi, st, _res, out Cv.Point l);
+                    if (IsDpad(t) && LevelDiff(_gray, roiR.X + l.X, roiR.Y + l.Y, st, 0) > DpadLevelGate) v = 0;
                     var target = t.Icon.Target;
                     if (!_per.TryGetValue(target, out var cur) || v > cur.S)
                         _per[target] = (v, new Drw.Rectangle(roiR.X + l.X, roiR.Y + l.Y, st.Img.Width, st.Img.Height), t, q);
@@ -818,7 +822,8 @@ public sealed class PromptDetector : IDisposable
             if (_per.Count == 0) continue;
             var top = _per.OrderByDescending(kv => kv.Value.S).First();
             double second = _per.Where(kv => kv.Key != top.Key).Select(kv => kv.Value.S).DefaultIfEmpty(0).Max();
-            if (!(top.Value.S >= thr) || top.Value.S - second < WinMargin) continue;
+            double need = IsDpad(top.Value.T) ? Math.Max(thr, DpadMinScore) : thr;
+            if (!(top.Value.S >= need) || top.Value.S - second < WinMargin) continue;
             // Tracking follows the icon at full resolution with the exact template size that won.
             var trackTpl = FullAt(top.Value.T, top.Value.Q);
             if (trackTpl == null) continue;
@@ -827,6 +832,33 @@ public sealed class PromptDetector : IDisposable
     }
 
     const double WinMargin = 0.05; // the winning button must beat the best different button by this much
+    // D-pad icons carry little detail (one white arm on a plain grey cross), so they get extra checks.
+    // Tuned offline on a prompt-free cluttered scene (76 false D-pads -> 0) without losing real icons.
+    const double DpadLevelGateRough = 40, DpadLevelGate = 25, DpadMinScore = 0.80;
+
+    static bool IsDpad(Tpl t) => t.Icon.Target is PadTarget.DUp or PadTarget.DDown or PadTarget.DLeft or PadTarget.DRight;
+
+    /// <summary>
+    /// Mean |frame - template| over the icon's pixels (mask) with the template's top-left at (x, y); with
+    /// <paramref name="slack"/> &gt; 0 the best of the (2*slack+1)^2 nearby positions. Large when absolute
+    /// brightness levels disagree even though the light/dark pattern correlates.
+    /// </summary>
+    static double LevelDiff(Cv.Mat img, int x, int y, STpl st, int slack)
+    {
+        double best = double.MaxValue;
+        using var dif = new Cv.Mat();
+        for (int oy = -slack; oy <= slack; oy++)
+            for (int ox = -slack; ox <= slack; ox++)
+            {
+                var r = new Cv.Rect(x + ox, y + oy, st.Img.Width, st.Img.Height);
+                if (r.X < 0 || r.Y < 0 || r.X + r.Width > img.Width || r.Y + r.Height > img.Height) continue;
+                using var patch = new Cv.Mat(img, r);
+                Cv.Cv2.Absdiff(patch, st.Img, dif);
+                double m = st.Mask != null ? Cv.Cv2.Mean(dif, st.Mask).Val0 : Cv.Cv2.Mean(dif).Val0;
+                if (m < best) best = m;
+            }
+        return best;
+    }
 
     static Cv.Rect Clamp(Cv.Rect r, Cv.Mat m)
     {
@@ -1005,6 +1037,16 @@ public sealed class PromptOverlayWindow : Window
     PromptSnapshot _pending;
     int _posted;
     string _lastSig, _layoutSig;
+
+    // ---- Smooth motion: badges glide toward the latest tracked position at display refresh rate ----
+    sealed class Motion { public double X, Y, TX, TY, VX, VY; public long Stamp; }
+    readonly List<Motion> _motion = new();
+    readonly Stopwatch _clock = Stopwatch.StartNew();
+    double _lastFrameMs;
+    bool _animating;
+    const double SmoothTauMs = 28;   // time constant of the glide (lower = snappier)
+    const double LeadMs = 35;        // extrapolate along the measured velocity up to this long (hides tracking lag)
+    const double SnapDip = 160;      // jumps larger than this snap instead of gliding
     Drw.Rectangle _placedRect;
 
     static readonly Brush BadgeBg = Frozen(new SolidColorBrush(Color.FromArgb(0xE0, 0x1E, 0x0E, 0x26)));
@@ -1026,6 +1068,7 @@ public sealed class PromptOverlayWindow : Window
         WindowStartupLocation = WindowStartupLocation.Manual;
         Left = -32000; Top = -32000; Width = 10; Height = 10;
         Content = _canvas;
+        Closed += (_, _) => StopAnimating();
         SourceInitialized += (_, _) =>
         {
             var h = new WindowInteropHelper(this).Handle;
@@ -1073,6 +1116,7 @@ public sealed class PromptOverlayWindow : Window
         if (s.Hits.Length == 0 || s.TargetRect.IsEmpty)
         {
             if (_canvas.Children.Count > 0) _canvas.Children.Clear();
+            _motion.Clear(); StopAnimating();
             _lastSig = null; _layoutSig = null;
             return;
         }
@@ -1103,13 +1147,28 @@ public sealed class PromptOverlayWindow : Window
         string layoutSig = dpi + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{h.Rect.Width}x{h.Rect.Height}:{labels[i].Text}"));
         if (layoutSig == _layoutSig && _canvas.Children.Count == s.Hits.Length)
         {
-            for (int i = 0; i < s.Hits.Length; i++)
+            double nowMs = _clock.Elapsed.TotalMilliseconds;
+            for (int i = 0; i < s.Hits.Length && i < _motion.Count; i++)
             {
                 var r = s.Hits[i].Rect;
                 var b = (FrameworkElement)_canvas.Children[i];
-                Canvas.SetLeft(b, (r.X + r.Width / 2.0) * k - b.Width / 2);
-                Canvas.SetTop(b, (r.Y + r.Height / 2.0) * k - b.Height / 2);
+                var m = _motion[i];
+                double tx = (r.X + r.Width / 2.0) * k - b.Width / 2, ty = (r.Y + r.Height / 2.0) * k - b.Height / 2;
+                double dt = Math.Max(1, nowMs - m.Stamp);
+                if (Math.Abs(tx - m.X) > SnapDip || Math.Abs(ty - m.Y) > SnapDip)
+                {
+                    m.X = tx; m.Y = ty; m.VX = m.VY = 0; // big jump (new spot / scene cut): snap
+                    Canvas.SetLeft(b, tx); Canvas.SetTop(b, ty);
+                }
+                else if (dt < 250)
+                {
+                    m.VX = m.VX * 0.5 + (tx - m.TX) / dt * 0.5; // smoothed velocity, DIP per ms
+                    m.VY = m.VY * 0.5 + (ty - m.TY) / dt * 0.5;
+                }
+                else { m.VX = m.VY = 0; }
+                m.TX = tx; m.TY = ty; m.Stamp = (long)nowMs;
             }
+            StartAnimating();
             return;
         }
         _layoutSig = layoutSig;
@@ -1140,6 +1199,44 @@ public sealed class PromptOverlayWindow : Window
             Canvas.SetLeft(badge, cx - wDip / 2);
             Canvas.SetTop(badge, cy - hDip / 2);
             _canvas.Children.Add(badge);
+            double x0 = cx - wDip / 2, y0 = cy - hDip / 2;
+            _motion.Add(new Motion { X = x0, Y = y0, TX = x0, TY = y0, Stamp = (long)_clock.Elapsed.TotalMilliseconds });
         }
+    }
+
+    void StartAnimating()
+    {
+        if (_animating) return;
+        _animating = true;
+        _lastFrameMs = _clock.Elapsed.TotalMilliseconds;
+        CompositionTarget.Rendering += OnFrame;
+    }
+
+    void StopAnimating()
+    {
+        if (!_animating) return;
+        _animating = false;
+        CompositionTarget.Rendering -= OnFrame;
+    }
+
+    /// <summary>Per display frame: glide each badge toward its (velocity-extrapolated) tracked position.</summary>
+    void OnFrame(object sender, EventArgs e)
+    {
+        double now = _clock.Elapsed.TotalMilliseconds;
+        double dt = Math.Clamp(now - _lastFrameMs, 0, 100);
+        _lastFrameMs = now;
+        double a = 1 - Math.Exp(-dt / SmoothTauMs);
+        bool moving = false;
+        for (int i = 0; i < _motion.Count && i < _canvas.Children.Count; i++)
+        {
+            var m = _motion[i];
+            double lead = Math.Min(now - m.Stamp, LeadMs);
+            double px = m.TX + m.VX * lead, py = m.TY + m.VY * lead;
+            m.X += (px - m.X) * a; m.Y += (py - m.Y) * a;
+            var b = (UIElement)_canvas.Children[i];
+            Canvas.SetLeft(b, m.X); Canvas.SetTop(b, m.Y);
+            if (Math.Abs(px - m.X) > 0.3 || Math.Abs(py - m.Y) > 0.3 || (now - m.Stamp < 150 && (m.VX != 0 || m.VY != 0))) moving = true;
+        }
+        if (!moving) StopAnimating(); // idle: no per-frame work while labels sit still
     }
 }
