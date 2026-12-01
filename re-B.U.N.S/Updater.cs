@@ -25,6 +25,27 @@ public class AppSettings
     public bool AutoSwitchVehicleOnF { get; set; } = false;
     public bool AutoSwitchAimOnRightClick { get; set; } = false;
 
+    // Remappable global hotkeys (InputNames key names; empty = disabled)
+    public string HotkeyOnFoot { get; set; } = "F1";
+    public string HotkeyVehicles { get; set; } = "F2";
+    public string HotkeyMelee { get; set; } = "F3";
+    public string HotkeyAiming { get; set; } = "F4";
+    public string HotkeyLock { get; set; } = "Oemtilde";
+    public bool LockAlsoWindowsKey { get; set; } = true;
+    public string HotkeyStop { get; set; } = "Back";
+    public bool StopRequiresCtrlAlt { get; set; } = true;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HotkeysAreDefault =>
+        HotkeyOnFoot == "F1" && HotkeyVehicles == "F2" && HotkeyMelee == "F3" && HotkeyAiming == "F4" &&
+        HotkeyLock == "Oemtilde" && LockAlsoWindowsKey && HotkeyStop == "Back" && StopRequiresCtrlAlt;
+
+    public void ResetHotkeys()
+    {
+        HotkeyOnFoot = "F1"; HotkeyVehicles = "F2"; HotkeyMelee = "F3"; HotkeyAiming = "F4";
+        HotkeyLock = "Oemtilde"; LockAlsoWindowsKey = true; HotkeyStop = "Back"; StopRequiresCtrlAlt = true;
+    }
+
     static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "re-B.U.N.S", "settings.json");

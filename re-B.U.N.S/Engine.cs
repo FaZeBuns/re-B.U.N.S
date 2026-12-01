@@ -153,10 +153,36 @@ public sealed class Engine : IDisposable
 
     public Engine()
     {
+        ReloadHotkeys();
         _kbProc = KbHook;
         _msProc = MsHook;
         _hookThread = new Thread(HookLoop) { IsBackground = true, Name = "re-B.U.N.S hooks", Priority = ThreadPriority.Highest };
         _hookThread.Start();
+    }
+
+    // Cached hotkey VK codes (0 = disabled)
+    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkLock, _hkStop;
+    volatile bool _hkLockWin, _hkLockTilde, _hkStopCtrlAlt;
+
+    static int HotkeyCode(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return 0;
+        int c = InputNames.ToCode(name);
+        return c > 6 && c < 0x100 ? c : 0;
+    }
+
+    public void ReloadHotkeys()
+    {
+        var s = AppSettings.Instance;
+        _hkOnFoot = HotkeyCode(s.HotkeyOnFoot);
+        _hkVehicles = HotkeyCode(s.HotkeyVehicles);
+        _hkMelee = HotkeyCode(s.HotkeyMelee);
+        _hkAiming = HotkeyCode(s.HotkeyAiming);
+        _hkLock = HotkeyCode(s.HotkeyLock);
+        _hkLockTilde = string.Equals(s.HotkeyLock, "Oemtilde", StringComparison.OrdinalIgnoreCase);
+        _hkLockWin = s.LockAlsoWindowsKey;
+        _hkStop = HotkeyCode(s.HotkeyStop);
+        _hkStopCtrlAlt = s.StopRequiresCtrlAlt;
     }
 
     public void SetProfile(Profile p)
@@ -354,14 +380,34 @@ public sealed class Engine : IDisposable
         // Ctrl + Alt + Delete (or Ctrl + Alt + Backspace) stops the virtual pad completely
         bool ctrlDown = _rawDown[0xA2] || _rawDown[0xA3] || _rawDown[0x11];
         bool altDown = _rawDown[0xA4] || _rawDown[0xA5] || _rawDown[0x12];
-        if (Running && isDown && ctrlDown && altDown && (code == 0x2E || code == 0x08))
+        if (Running && isDown && ctrlDown && altDown && code == 0x2E)
         {
             ThreadPool.QueueUserWorkItem(_ => Stop());
             return Native.CallNextHookEx(_kbHook, n, w, l);
         }
+        int hkStop = _hkStop;
+        if (Running && isDown && hkStop != 0 && code == hkStop)
+        {
+            if (_hkStopCtrlAlt)
+            {
+                if (ctrlDown && altDown)
+                {
+                    ThreadPool.QueueUserWorkItem(_ => Stop());
+                    return Native.CallNextHookEx(_kbHook, n, w, l);
+                }
+            }
+            else
+            {
+                _swallowedDown[code] = true;
+                ThreadPool.QueueUserWorkItem(_ => Stop());
+                return (IntPtr)1;
+            }
+        }
 
-        // Windows key or Backtick (` / scanCode 0x29 under Esc on all keyboard layouts) = Pause / Play virtual pad controls
-        if (Running && ProcessOk && (code == 0x5B || code == 0x5C || code == 0xC0 || k.scanCode == 0x29))
+        // Configured lock key (default backtick; scanCode 0x29 is layout-independent) or Windows keys = Pause / Play virtual pad controls
+        int hkLock = _hkLock;
+        if (Running && ProcessOk && ((hkLock != 0 && code == hkLock) || (_hkLockTilde && k.scanCode == 0x29) ||
+            (_hkLockWin && (code == 0x5B || code == 0x5C))))
         {
             var mode = _profile?.UnlockMode ?? UnlockMode.Toggle;
             if (isDown && !_winHeld)
@@ -380,10 +426,10 @@ public sealed class Engine : IDisposable
         // Quick Scenario Switcher hotkeys: F1 (On Foot), F2 (Vehicles), F3 (Melee), F4 (Aiming)
         if (Active && isDown)
         {
-            if (code == 0x70) { _aimSwitchedFromOnFoot = false; CurrentScenario = "On Foot"; StateChanged?.Invoke(); return (IntPtr)1; }
-            if (code == 0x71) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Land / Water Vehicles"; StateChanged?.Invoke(); return (IntPtr)1; }
-            if (code == 0x72) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Melee"; StateChanged?.Invoke(); return (IntPtr)1; }
-            if (code == 0x73) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Aiming"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == _hkOnFoot) { _aimSwitchedFromOnFoot = false; CurrentScenario = "On Foot"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == _hkVehicles) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Land / Water Vehicles"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == _hkMelee) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Melee"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == _hkAiming) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Aiming"; StateChanged?.Invoke(); return (IntPtr)1; }
 
             // Optional: Auto-toggle On Foot <-> Vehicles when tapping F (Enter / Exit Vehicle)
             if (code == 0x46 && !_down[code] && AppSettings.Instance.AutoSwitchVehicleOnF)

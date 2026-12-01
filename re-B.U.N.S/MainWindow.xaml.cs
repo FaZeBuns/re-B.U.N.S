@@ -185,10 +185,51 @@ public partial class MainWindow : Window
             Title = Localization.T("AppTitle");
             if (SettingsHeaderTitle != null) SettingsHeaderTitle.Text = Localization.T("Settings");
             if (UpdateBtn != null) UpdateBtn.Content = Localization.T("CheckUpdates");
-            if (Footer != null) Footer.Text = Localization.T("HotkeysFooter");
+            RefreshFooter();
             RefreshDriverBadge();
         }
         catch { }
+    }
+
+    // ---- Hotkey display helpers ----
+    static bool IsKeySet(string k) => !string.IsNullOrWhiteSpace(k);
+
+    static bool IsLockKeyInput(string input)
+    {
+        var s = AppSettings.Instance;
+        if (IsKeySet(s.HotkeyLock) && string.Equals(input, s.HotkeyLock, StringComparison.OrdinalIgnoreCase)) return true;
+        return s.LockAlsoWindowsKey && input is "LWin" or "RWin";
+    }
+
+    static string LockKeysText()
+    {
+        var s = AppSettings.Instance;
+        var parts = new List<string>();
+        if (s.LockAlsoWindowsKey) parts.Add("Windows Key");
+        if (IsKeySet(s.HotkeyLock)) parts.Add(InputNames.Pretty(s.HotkeyLock));
+        return parts.Count == 0 ? "(no lock key set)" : string.Join(" or ", parts.Select(x => $"[{x}]"));
+    }
+
+    void RefreshFooter()
+    {
+        if (Footer == null) return;
+        var s = AppSettings.Instance;
+        if (s.HotkeysAreDefault) { Footer.Text = Localization.T("HotkeysFooter"); return; }
+
+        var parts = new List<string>();
+        var lockKeys = new List<string>();
+        if (s.LockAlsoWindowsKey) lockKeys.Add("Win");
+        if (IsKeySet(s.HotkeyLock)) lockKeys.Add(InputNames.Pretty(s.HotkeyLock));
+        if (lockKeys.Count > 0) parts.Add($"[{string.Join(" / ", lockKeys)}] = Pause/Play");
+
+        var sc = new[] { s.HotkeyOnFoot, s.HotkeyVehicles, s.HotkeyMelee, s.HotkeyAiming }
+            .Select(k => IsKeySet(k) ? InputNames.Pretty(k) : "-").ToList();
+        if (sc.Any(k => k != "-")) parts.Add($"[{string.Join(" / ", sc)}] = Switch Scenario");
+
+        parts.Add("[CTRL+ALT+DEL] = Stop");
+        if (IsKeySet(s.HotkeyStop))
+            parts.Add($"[{(s.StopRequiresCtrlAlt ? "CTRL+ALT+" : "")}{InputNames.Pretty(s.HotkeyStop).ToUpperInvariant()}] = Stop");
+        Footer.Text = string.Join("   ·   ", parts);
     }
 
     void PlayIntroSound()
@@ -1091,7 +1132,7 @@ public partial class MainWindow : Window
         if (_cur == null) return;
         foreach (var cap in _kbCaps)
         {
-            if (cap.Input is "LWin" or "RWin" or "Oemtilde")
+            if (IsLockKeyInput(cap.Input))
             {
                 cap.MapText.Text = "LOCK";
                 cap.MapText.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x57));
@@ -1115,9 +1156,9 @@ public partial class MainWindow : Window
         if (_cur == null || string.IsNullOrEmpty(_selKeyInput)) return;
 
         KbSelTitle.Text = InputNames.Pretty(_selKeyInput);
-        if (_selKeyInput is "LWin" or "RWin" or "Oemtilde")
+        if (IsLockKeyInput(_selKeyInput))
         {
-            KbSelSub.Text = "Windows Key and Backtick (`) are reserved as the global Lock / Unlock toggle while the virtual controller is running.";
+            KbSelSub.Text = $"{LockKeysText()} reserved as the global Lock / Unlock toggle while the virtual controller is running.";
             return;
         }
 
@@ -1562,14 +1603,15 @@ public partial class MainWindow : Window
         AddCheck(c2, "Invert Vertical Look (Y-Axis)", p.Mouse.InvertY, v => p.Mouse.InvertY = v);
 
         // Lock & Process Rules Card
-        Card(sp, "WINDOWS KEY LOCK & TARGET GAME PROCESSES", out var c1);
-        c1.Children.Add(new TextBlock { Text = "Windows Key Lock / Unlock Behavior", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 0, 0, 4) });
+        Card(sp, "HOTKEYS, LOCK & TARGET GAME PROCESSES", out var c1);
+        c1.Children.Add(new TextBlock { Text = "Lock / Unlock Behavior", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 0, 0, 4) });
+        string[] UnlockItems() => new[] { $"Toggle Mode — Tap {LockKeysText()} to Lock / Unlock", $"Hold Mode — Hold {LockKeysText()} to temporarily Unlock" };
         var um = new ComboBox
         {
-            ItemsSource = new[] { "Toggle Mode — Tap [Windows Key] or [`] to Lock / Unlock", "Hold Mode — Hold [Windows Key] or [`] to temporarily Unlock" },
+            ItemsSource = UnlockItems(),
             SelectedIndex = (int)p.UnlockMode, Width = 380, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8)
         };
-        um.SelectionChanged += (_, _) => p.UnlockMode = (UnlockMode)um.SelectedIndex;
+        um.SelectionChanged += (_, _) => { if (um.SelectedIndex >= 0) p.UnlockMode = (UnlockMode)um.SelectedIndex; };
         c1.Children.Add(um);
 
         AddCheck(c1, "Block unmapped keyboard keys from reaching the game while locked", p.BlockUnmappedKeys, v => p.BlockUnmappedKeys = v);
@@ -1604,10 +1646,114 @@ public partial class MainWindow : Window
         };
         c1.Children.Add(monCombo);
 
+        // Remappable hotkeys
+        c1.Children.Add(new TextBlock
+        {
+            Text = "Hotkeys (click a key to remap)",
+            FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 6, 0, 4)
+        });
+        var hkRefresh = new List<Action>();
+        var hkRows = new StackPanel();
+        c1.Children.Add(hkRows);
+        void HkApply()
+        {
+            AppSettings.Instance.Save();
+            _engine.ReloadHotkeys();
+            foreach (var r in hkRefresh) r();
+            um.ItemsSource = UnlockItems();
+            um.SelectedIndex = (int)p.UnlockMode;
+            RefreshFooter();
+            RefreshKeyboardCaps();
+            BuildKeyInspector();
+        }
+        void AddHotkeyRow(string label, bool isStop, Func<string> get, Action<string> set)
+        {
+            var row = new System.Windows.Controls.Grid { Margin = new Thickness(0, 2, 0, 0) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(210) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var lbl = new TextBlock { Text = label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+            var keyBtn = new Button { MinWidth = 190, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 0, 6, 0) };
+            var clr = new Button { Content = "Clear", Padding = new Thickness(8, 2, 8, 2), FontSize = 10.5 };
+            System.Windows.Controls.Grid.SetColumn(keyBtn, 1);
+            System.Windows.Controls.Grid.SetColumn(clr, 2);
+            row.Children.Add(lbl); row.Children.Add(keyBtn); row.Children.Add(clr);
+            var note = new TextBlock
+            {
+                FontSize = 11, Margin = new Thickness(210, 1, 0, 2), TextWrapping = TextWrapping.Wrap,
+                Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x57)), Visibility = Visibility.Collapsed
+            };
+            void ShowNote(string t)
+            {
+                note.Text = t;
+                note.Visibility = string.IsNullOrEmpty(t) ? Visibility.Collapsed : Visibility.Visible;
+            }
+            void Refresh()
+            {
+                var k = get();
+                if (!IsKeySet(k)) keyBtn.Content = "None";
+                else keyBtn.Content = (isStop && AppSettings.Instance.StopRequiresCtrlAlt ? "Ctrl + Alt + " : "") + InputNames.Pretty(k);
+                bool clash = IsKeySet(k) && p.Bindings.Any(b => string.Equals(b.Input, k, StringComparison.OrdinalIgnoreCase));
+                ShowNote(clash ? "Also bound in this profile — the hotkey takes priority." : "");
+            }
+            hkRefresh.Add(Refresh);
+            keyBtn.Click += (_, _) =>
+            {
+                keyBtn.Content = "Press a key… (Esc = cancel)";
+                _engine.Capture = name => Dispatcher.BeginInvoke(() =>
+                {
+                    if (name == "Escape") { Refresh(); return; }
+                    int code = InputNames.ToCode(name);
+                    if (code <= 6 || code >= 0x1000)
+                    {
+                        Refresh();
+                        ShowNote("Mouse buttons and wheel can't be used as hotkeys — pick a keyboard key.");
+                        return;
+                    }
+                    set(name);
+                    HkApply();
+                });
+            };
+            clr.Click += (_, _) => { _engine.Capture = null; set(""); HkApply(); };
+            hkRows.Children.Add(row);
+            hkRows.Children.Add(note);
+            Refresh();
+        }
+        var hs = AppSettings.Instance;
+        AddHotkeyRow("On Foot", false, () => hs.HotkeyOnFoot, v => hs.HotkeyOnFoot = v);
+        AddHotkeyRow("Vehicles", false, () => hs.HotkeyVehicles, v => hs.HotkeyVehicles = v);
+        AddHotkeyRow("Melee", false, () => hs.HotkeyMelee, v => hs.HotkeyMelee = v);
+        AddHotkeyRow("Aiming", false, () => hs.HotkeyAiming, v => hs.HotkeyAiming = v);
+        AddHotkeyRow("Lock / Unlock (Play / Pause)", false, () => hs.HotkeyLock, v => hs.HotkeyLock = v);
+        AddHotkeyRow("Stop", true, () => hs.HotkeyStop, v => hs.HotkeyStop = v);
+        AddCheck(c1, "Also use the Windows key to lock / unlock", hs.LockAlsoWindowsKey, v => { hs.LockAlsoWindowsKey = v; HkApply(); });
+        var winChk = (CheckBox)c1.Children[^1];
+        AddCheck(c1, "Stop key requires Ctrl + Alt", hs.StopRequiresCtrlAlt, v => { hs.StopRequiresCtrlAlt = v; HkApply(); });
+        var stopChk = (CheckBox)c1.Children[^1];
+        var hkReset = new Button
+        {
+            Content = "Reset hotkeys to defaults", HorizontalAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 6, 0, 2)
+        };
+        hkReset.Click += (_, _) =>
+        {
+            _engine.Capture = null;
+            hs.ResetHotkeys();
+            winChk.IsChecked = hs.LockAlsoWindowsKey;
+            stopChk.IsChecked = hs.StopRequiresCtrlAlt;
+            HkApply();
+        };
+        c1.Children.Add(hkReset);
+        c1.Children.Add(new TextBlock
+        {
+            Text = "Ctrl + Alt + Delete always stops the pad.",
+            FontSize = 11, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 2, 0, 8)
+        });
+
         // Scenario Auto-Switching Options
         c1.Children.Add(new TextBlock
         {
-            Text = "Scenario Switching (F1 = On Foot · F2 = Vehicles · F3 = Melee · F4 = Aiming)",
+            Text = "Scenario Auto-Switching",
             FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 6, 0, 4)
         });
         AddCheck(c1, "Auto-toggle On Foot ↔ Vehicles when pressing [F] (Enter / Exit Vehicle)", AppSettings.Instance.AutoSwitchVehicleOnF, v =>
