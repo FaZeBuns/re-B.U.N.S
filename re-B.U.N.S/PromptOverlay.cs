@@ -53,6 +53,8 @@ static class OvNative
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr h, int index, IntPtr value);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
+    public const uint WDA_EXCLUDEFROMCAPTURE = 0x11; // Windows 10 2004+: window is left out of screen captures
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out Native.RECT r, int size);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
     [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
@@ -235,7 +237,8 @@ public sealed record PromptSnapshot(Drw.Rectangle TargetRect, PromptHit[] Hits, 
 
 public sealed class PromptDetector : IDisposable
 {
-    const int BudgetMs = 125, ThoroughBudgetMs = 334, HoldMs = 250, MaxHitsPerTemplate = 3, MaxCandidates = 150;
+    const double KeepMargin = 0.08; // score margin that keeps an already-shown label alive
+    const int BudgetMs = 125, ThoroughBudgetMs = 334, HoldMs = 450,  MaxHitsPerTemplate = 3, MaxCandidates = 150;
     const double ScanScale = 0.5;
 
     sealed class Tpl
@@ -507,8 +510,11 @@ public sealed class PromptDetector : IDisposable
         double thr = Math.Clamp(set.OverlayThreshold, 0.3, 0.99);
         bool thorough = set.OverlayThoroughMode;
         ThoroughActive = thorough;
+        // Hysteresis: match at a slightly lower score so a label that's already showing survives stream
+        // blur/compression; only hits >= thr may start a NEW label (see the track merge below).
+        double thrKeep = Math.Max(0.3, thr - KeepMargin);
         _hits.Clear();
-        if (thorough) MatchFull(thr); else MatchBright(thr, Math.Clamp(set.OverlayBrightThreshold, 50, 254));
+        if (thorough) MatchFull(thrKeep); else MatchBright(thrKeep, Math.Clamp(set.OverlayBrightThreshold, 50, 254));
         Dedupe();
         long c2 = Stopwatch.GetTimestamp();
         double capMs = (c1 - c0) * 1000.0 / Stopwatch.Frequency, matMs = (c2 - c1) * 1000.0 / Stopwatch.Frequency;
@@ -528,7 +534,11 @@ public sealed class PromptDetector : IDisposable
                 int lim = Math.Max(hit.Rect.Width, hit.Rect.Height) / 2;
                 if (Math.Abs(dx) <= lim && Math.Abs(dy) <= lim) { tr = c; break; }
             }
-            if (tr == null) _tracks.Add(tr = new Track { Target = target, Rect = hit.Rect });
+            if (tr == null)
+            {
+                if (hit.Score < thr) continue; // weak hit: may keep an existing label alive, never start one
+                _tracks.Add(tr = new Track { Target = target, Rect = hit.Rect });
+            }
             else if (Math.Abs(tr.Rect.X - hit.Rect.X) > 3 || Math.Abs(tr.Rect.Y - hit.Rect.Y) > 3 ||
                      Math.Abs(tr.Rect.Width - hit.Rect.Width) > 3 || Math.Abs(tr.Rect.Height - hit.Rect.Height) > 3)
                 tr.Rect = hit.Rect; // ignore sub-3px jitter so the overlay is not re-laid-out needlessly
@@ -667,6 +677,7 @@ public sealed class PromptOverlayWindow : Window
     PromptSnapshot _pending;
     int _posted;
     string _lastSig;
+    Drw.Rectangle _placedRect;
 
     static readonly Brush BadgeBg = Frozen(new SolidColorBrush(Color.FromArgb(0xE0, 0x1E, 0x0E, 0x26)));
     static readonly Brush BadgeBorder = Frozen(new SolidColorBrush(Color.FromRgb(0xF6, 0x87, 0xB3)));
@@ -693,6 +704,10 @@ public sealed class PromptOverlayWindow : Window
             long ex = OvNative.GetWindowLongPtr(h, OvNative.GWL_EXSTYLE).ToInt64();
             ex |= OvNative.WS_EX_TRANSPARENT | OvNative.WS_EX_LAYERED | OvNative.WS_EX_TOOLWINDOW | OvNative.WS_EX_NOACTIVATE;
             OvNative.SetWindowLongPtr(h, OvNative.GWL_EXSTYLE, new IntPtr(ex));
+            // Keep our own badges out of the detector's screen captures. Otherwise a badge covers the icon,
+            // the next scan misses it, the badge is removed, the icon reappears... = flicker loop.
+            if (!OvNative.SetWindowDisplayAffinity(h, OvNative.WDA_EXCLUDEFROMCAPTURE))
+                PromptLog.Write("SetWindowDisplayAffinity(EXCLUDEFROMCAPTURE) failed; overlay may be captured by the detector", null);
         };
     }
 
@@ -726,10 +741,10 @@ public sealed class PromptOverlayWindow : Window
 
     void Render(PromptSnapshot s)
     {
+        // Never Hide()/Show() between prompts: re-showing a transparent window flashes. Just clear the labels.
         if (s.Hits.Length == 0 || s.TargetRect.IsEmpty)
         {
-            if (IsVisible) Hide();
-            _canvas.Children.Clear();
+            if (_canvas.Children.Count > 0) _canvas.Children.Clear();
             _lastSig = null;
             return;
         }
@@ -742,9 +757,14 @@ public sealed class PromptOverlayWindow : Window
         if (!IsVisible) Show();
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
         // Physical pixels: WPF Left/Top/Width/Height are DIPs and wrong across mixed-DPI monitors.
-        uint dpiBefore = OvNative.GetDpiForWindow(hwnd);
-        OvNative.SetTopmostPx(hwnd, s.TargetRect);
-        if (OvNative.GetDpiForWindow(hwnd) != dpiBefore) OvNative.SetTopmostPx(hwnd, s.TargetRect); // WM_DPICHANGED may have resized it
+        // Only move the window when the target actually moved.
+        if (s.TargetRect != _placedRect)
+        {
+            uint dpiBefore = OvNative.GetDpiForWindow(hwnd);
+            OvNative.SetTopmostPx(hwnd, s.TargetRect);
+            if (OvNative.GetDpiForWindow(hwnd) != dpiBefore) OvNative.SetTopmostPx(hwnd, s.TargetRect); // WM_DPICHANGED may have resized it
+            _placedRect = s.TargetRect;
+        }
 
         double dpi = OvNative.GetDpiForWindow(hwnd);
         if (dpi < 24) dpi = VisualTreeHelper.GetDpi(this).PixelsPerInchX;
