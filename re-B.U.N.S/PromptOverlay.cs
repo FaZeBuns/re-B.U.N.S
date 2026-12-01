@@ -590,7 +590,7 @@ public sealed class PromptDetector : IDisposable
 
     readonly record struct Hit(Tpl Tpl, Drw.Rectangle Rect, double Score, STpl S, int Q = -1);
     readonly List<Hit> _hits = new(), _kept = new();
-    readonly List<(Cv.Rect Box, double Dist)> _cands = new();
+    readonly List<(Cv.Rect Box, double Dist, bool RawOnly)> _cands = new();
     bool _loggedCandCap;
 
     static bool Fits(Cv.Mat tpl, int bw, int bh) =>
@@ -894,6 +894,11 @@ public sealed class PromptDetector : IDisposable
     {
         if (bright != _blobThr) ComputeBlobs(bright);
         Cv.Cv2.Threshold(_small, _bin, bright, 255, Cv.ThresholdTypes.Binary);
+        // Third candidate source (taken before any dilation): solid bright shapes of the raw mask. An icon on a bright
+        // surface (e.g. the ATM's Y next to the screen glow) is separated from it only by its thin dark outline,
+        // which the joining dilation bridges. Only mostly-filled shapes (icon discs, not text strokes), and never
+        // used for D-pads (whose bright part is a small arm that already has strict checks).
+        Cv.Cv2.FindContours(_bin, out Cv.Point[][] contoursRaw, out Cv.HierarchyIndex[] _, Cv.RetrievalModes.External, Cv.ContourApproximationModes.ApproxSimple);
         // Second candidate source: the same mask with 1-2 px lines removed. Menus attach thin white connector
         // lines to icons (e.g. the shop list's A), which merge into one tall blob that fails the shape check.
         // Removing lines everywhere would break icons with thin white parts (LB/RB/View...), so use both.
@@ -916,15 +921,31 @@ public sealed class PromptDetector : IDisposable
             }
             if (!dup) _boxes.Add(bo);
         }
+        int nonRaw = _boxes.Count;
+        foreach (var c in contoursRaw)
+        {
+            var b = Cv.Cv2.BoundingRect(c);
+            if (b.Width < 4 || b.Height < 4 || Cv.Cv2.ContourArea(c) < RawFillMin * b.Width * b.Height) continue;
+            var br = new Cv.Rect(b.X - 2, b.Y - 2, b.Width + 4, b.Height + 4); // look like a 5x5-dilated box
+            bool dup = false;
+            for (int i = 0; i < _boxes.Count && !dup; i++)
+            {
+                var b0 = _boxes[i];
+                dup = Math.Abs(b0.X - br.X) <= 1 && Math.Abs(b0.Y - br.Y) <= 1 && Math.Abs(b0.Width - br.Width) <= 1 && Math.Abs(b0.Height - br.Height) <= 1;
+            }
+            if (!dup) _boxes.Add(br);
+        }
 
         _cands.Clear();
-        foreach (var box in _boxes)
+        for (int bi = 0; bi < _boxes.Count; bi++)
         {
+            var box = _boxes[bi];
+            bool rawOnly = bi >= nonRaw;
             if (box.Width < 5 || box.Height < 5) continue;
             double best = double.MaxValue;
             foreach (var t in _tpls)
-                if (BlobScale(t, box, out double sc)) best = Math.Min(best, Math.Abs(Math.Log(sc)));
-            if (best < double.MaxValue) _cands.Add((box, best));
+                if ((!rawOnly || !IsDpad(t)) && BlobScale(t, box, out double sc)) best = Math.Min(best, Math.Abs(Math.Log(sc)));
+            if (best < double.MaxValue) _cands.Add((box, best, rawOnly));
         }
         if (_cands.Count > MaxCandidates)
         {
@@ -933,12 +954,13 @@ public sealed class PromptDetector : IDisposable
             _cands.RemoveRange(MaxCandidates, _cands.Count - MaxCandidates);
         }
 
-        foreach (var (box, _) in _cands)
+        foreach (var (box, _, rawOnly) in _cands)
         {
             // Stage 1: rough ranking at scan scale.
             _rough.Clear();
             foreach (var t in _tpls)
             {
+                if (rawOnly && IsDpad(t)) continue;
                 if (!BlobScale(t, box, out double sc)) continue;
                 int q = (int)Math.Round(sc * ScaleSteps);
                 var st = ScaledAt(t, q);
@@ -991,6 +1013,7 @@ public sealed class PromptDetector : IDisposable
     }
 
     const double WinMargin = 0.05; // the winning button must beat the best different button by this much
+    const double RawFillMin = 0.65; // raw-mask candidates must fill this much of their box (discs yes, text strokes no)
     // D-pad icons carry little detail (one white arm on a plain grey cross), so they get extra checks.
     // Tuned on a live 1080p capture of the stream (real D-pads differ from the template by 11-22 levels after
     // compression) and a prompt-free cluttered scene (stays at 0 false D-pads).
