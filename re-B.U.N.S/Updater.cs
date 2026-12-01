@@ -40,6 +40,7 @@ public class AppSettings
     // Button prompt overlay (draws the mapped key on top of on-screen controller prompts)
     public bool OverlayEnabled { get; set; } = false;
     public string OverlayTargetProcess { get; set; } = ""; // "" = the screen the mouse is locked to
+    public int BundledIconsVersion { get; set; } // last built-in prompt-icon set installed (PromptIconStore.BundledVersion)
     public double OverlayMatchScore { get; set; } = 0.70; // masked full-res score needed to show a label (was OverlayThreshold 0.82, unmasked half-res)
     public double OverlayBrightThreshold { get; set; } = 200; // gray level (0-255) a prompt glyph must exceed to be a candidate
     public bool OverlayThoroughMode { get; set; } = false;   // full-frame matching, throttled to 3 scans/s

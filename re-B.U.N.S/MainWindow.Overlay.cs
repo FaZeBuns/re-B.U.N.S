@@ -31,6 +31,7 @@ public partial class MainWindow
         try
         {
             _ovStore = new PromptIconStore();
+            _ovStore.InstallBundled();
             _ovWindow = new PromptOverlayWindow(_engine, () => _cur);
             _ovDetector = new PromptDetector(_engine, _ovStore, _ovWindow.Post);
             _engine.TeachRequested += () => Dispatcher.BeginInvoke(new Action(() => BeginTeach()));

@@ -186,6 +186,48 @@ public sealed class PromptIconStore
         catch (Exception ex) { PromptLog.Write("Failed to read icons.json", ex); }
     }
 
+    /// <summary>Bump when the icons in re-B.U.N.S/PromptIcons change so existing installs get the new set.</summary>
+    public const int BundledVersion = 1;
+    const int BundledTeachHeight = 2160; // the built-in icons were cut from a 3840x2160 capture
+
+    /// <summary>
+    /// Installs the built-in icons (embedded "PromptIcons/*.png", named gta6menu_&lt;PadTarget&gt;.png) into the icon
+    /// folder once per BundledVersion. Overwrites only the built-in files; icons the user taught are untouched.
+    /// </summary>
+    public void InstallBundled()
+    {
+        var settings = AppSettings.Instance;
+        if (settings.BundledIconsVersion >= BundledVersion) return;
+        var asm = typeof(PromptIconStore).Assembly;
+        int installed = 0;
+        try
+        {
+            Directory.CreateDirectory(Dir);
+            foreach (var res in asm.GetManifestResourceNames().Where(n => n.StartsWith("PromptIcons/", StringComparison.Ordinal) && n.EndsWith(".png", StringComparison.OrdinalIgnoreCase)))
+            {
+                string file = res["PromptIcons/".Length..];
+                string name = Path.GetFileNameWithoutExtension(file);
+                int us = name.LastIndexOf('_');
+                if (us < 0 || !Enum.TryParse<PadTarget>(name[(us + 1)..], out var target) || target == PadTarget.None) continue;
+                using (var src = asm.GetManifestResourceStream(res))
+                using (var dst = System.IO.File.Create(Path.Combine(Dir, file)))
+                    src!.CopyTo(dst);
+                lock (_lock)
+                {
+                    if (!_icons.Any(i => string.Equals(i.File, file, StringComparison.OrdinalIgnoreCase)))
+                        _icons.Add(new PromptIcon { File = file, Target = target, TeachTargetHeight = BundledTeachHeight });
+                }
+                installed++;
+            }
+            lock (_lock) SaveJson();
+            settings.BundledIconsVersion = BundledVersion;
+            settings.Save();
+            PromptLog.Write($"Installed {installed} built-in prompt icons (set v{BundledVersion}).");
+        }
+        catch (Exception ex) { PromptLog.Write("Installing built-in prompt icons failed", ex); }
+        if (installed > 0) Changed?.Invoke();
+    }
+
     public int Count { get { lock (_lock) return _icons.Count; } }
     public PromptIcon[] Snapshot() { lock (_lock) return _icons.ToArray(); }
     public static string PathOf(PromptIcon i) => Path.Combine(Dir, i.File);
