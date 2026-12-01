@@ -342,6 +342,9 @@ public sealed class PromptDetector : IDisposable
     Drw.Graphics _gfx;
     readonly Cv.Mat _gray = new(), _small = new(), _bin = new(), _res = new();
     readonly Cv.Mat _kernel = Cv.Cv2.GetStructuringElement(Cv.MorphShapes.Rect, new Cv.Size(5, 5));
+    readonly Cv.Mat _kernel3 = Cv.Cv2.GetStructuringElement(Cv.MorphShapes.Rect, new Cv.Size(3, 3));
+    readonly Cv.Mat _binOpen = new();
+    readonly List<Cv.Rect> _boxes = new();
 
     List<Tpl> _tpls = new();
     int _tplHeight = -1;
@@ -891,13 +894,32 @@ public sealed class PromptDetector : IDisposable
     {
         if (bright != _blobThr) ComputeBlobs(bright);
         Cv.Cv2.Threshold(_small, _bin, bright, 255, Cv.ThresholdTypes.Binary);
+        // Second candidate source: the same mask with 1-2 px lines removed. Menus attach thin white connector
+        // lines to icons (e.g. the shop list's A), which merge into one tall blob that fails the shape check.
+        // Removing lines everywhere would break icons with thin white parts (LB/RB/View...), so use both.
+        Cv.Cv2.MorphologyEx(_bin, _binOpen, Cv.MorphTypes.Open, _kernel3);
+        Cv.Cv2.Dilate(_binOpen, _binOpen, _kernel);
         Cv.Cv2.Dilate(_bin, _bin, _kernel); // join glyph strokes / letter-split shapes into one blob
         Cv.Cv2.FindContours(_bin, out Cv.Point[][] contours, out Cv.HierarchyIndex[] _, Cv.RetrievalModes.External, Cv.ContourApproximationModes.ApproxSimple);
+        Cv.Cv2.FindContours(_binOpen, out Cv.Point[][] contoursOpen, out Cv.HierarchyIndex[] _, Cv.RetrievalModes.External, Cv.ContourApproximationModes.ApproxSimple);
+        _boxes.Clear();
+        foreach (var c in contours) _boxes.Add(Cv.Cv2.BoundingRect(c));
+        int plain = _boxes.Count;
+        foreach (var c in contoursOpen)
+        {
+            var bo = Cv.Cv2.BoundingRect(c);
+            bool dup = false;
+            for (int i = 0; i < plain && !dup; i++)
+            {
+                var b0 = _boxes[i];
+                dup = Math.Abs(b0.X - bo.X) <= 1 && Math.Abs(b0.Y - bo.Y) <= 1 && Math.Abs(b0.Width - bo.Width) <= 1 && Math.Abs(b0.Height - bo.Height) <= 1;
+            }
+            if (!dup) _boxes.Add(bo);
+        }
 
         _cands.Clear();
-        foreach (var c in contours)
+        foreach (var box in _boxes)
         {
-            var box = Cv.Cv2.BoundingRect(c);
             if (box.Width < 5 || box.Height < 5) continue;
             double best = double.MaxValue;
             foreach (var t in _tpls)
@@ -1171,7 +1193,7 @@ public sealed class PromptDetector : IDisposable
         try { _followThread?.Join(1000); } catch { }
         DisposeBuffers();
         DisposeTemplates(scaledOnly: false);
-        _gray.Dispose(); _small.Dispose(); _bin.Dispose(); _res.Dispose(); _kernel.Dispose();
+        _gray.Dispose(); _small.Dispose(); _bin.Dispose(); _res.Dispose(); _kernel.Dispose(); _kernel3.Dispose(); _binOpen.Dispose();
     }
 }
 
