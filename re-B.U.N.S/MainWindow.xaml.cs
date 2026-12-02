@@ -68,6 +68,7 @@ public partial class MainWindow : Window
         BuildPreviewCategories();
         BuildPad();
         BuildKeyboardAndMouse();
+        SetupKbScenarioCombo();
         BuildHotkeysPanel();
         BuildGrid();
 
@@ -1156,6 +1157,49 @@ public partial class MainWindow : Window
         BuildKeyInspector();
     }
 
+    // Which scenario the KEYBOARD & MOUSE tab shows and edits. "All" = the bindings used in every scenario.
+    string _kbScenario = "On Foot";
+
+    static bool IsGlobalScenario(string s) => string.IsNullOrEmpty(s) || s.Equals("All", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The bindings a key has in the selected scenario, the same way the engine picks them: the key's bindings for that
+    /// scenario if it has any (they replace its "All" binding), otherwise its "All" bindings (Inherited = true).
+    /// </summary>
+    (List<Binding> Binds, bool Inherited, List<Binding> Replaced) KbBindsFor(string input)
+    {
+        var forKey = _cur.Bindings.Where(b => string.Equals(b.Input, input, StringComparison.OrdinalIgnoreCase)).ToList();
+        var global = forKey.Where(b => IsGlobalScenario(b.Scenario)).ToList();
+        if (IsGlobalScenario(_kbScenario)) return (global, false, new());
+        var own = forKey.Where(b => string.Equals(b.Scenario, _kbScenario, StringComparison.OrdinalIgnoreCase)).ToList();
+        return own.Count > 0 ? (own, false, global) : (global, true, new());
+    }
+
+    void SetupKbScenarioCombo()
+    {
+        if (KbScenarioCombo == null || KbScenarioCombo.Items.Count > 0) return;
+        foreach (var sc in AllScenarioOptions) KbScenarioCombo.Items.Add(sc == "All" ? "All Scenarios" : sc);
+        KbScenarioCombo.SelectedItem = _kbScenario;
+        UpdateKbScenarioHint();
+    }
+
+    void KbScenarioCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (KbScenarioCombo.SelectedItem is not string s) return;
+        _kbScenario = s == "All Scenarios" ? "All" : s;
+        UpdateKbScenarioHint();
+        RefreshKeyboardCaps();
+        BuildKeyInspector();
+    }
+
+    void UpdateKbScenarioHint()
+    {
+        if (KbScenarioHint == null) return;
+        KbScenarioHint.Text = IsGlobalScenario(_kbScenario)
+            ? "Bindings used in every scenario (unless a scenario binds the same key)."
+            : $"Dim keys use their All Scenarios binding; a key bound here replaces it while in {_kbScenario}.";
+    }
+
     void RefreshKeyboardCaps()
     {
         if (_cur == null) return;
@@ -1171,12 +1215,15 @@ public partial class MainWindow : Window
                 cap.Box.BorderThickness = new Thickness(cap.Input == _selKeyInput ? 2.5 : 1.5);
                 continue;
             }
-            var binds = _cur.Bindings.Where(b => string.Equals(b.Input, cap.Input, StringComparison.OrdinalIgnoreCase) && b.Target != PadTarget.None).ToList();
+            var (all, inherited, _) = KbBindsFor(cap.Input);
+            var binds = all.Where(b => b.Target != PadTarget.None).ToList();
             bool has = binds.Count > 0;
+            // bound in this scenario: green; only the All Scenarios binding applies: same text, dimmer
+            var green = inherited ? Color.FromRgb(0x2C, 0x8A, 0x66) : Color.FromRgb(0x3D, 0xDC, 0x97);
             cap.MapText.Text = has ? string.Join("+", binds.Select(b => InputNames.ShortTarget(b.Target, _controllerType))) : "—";
-            cap.MapText.Foreground = has ? new SolidColorBrush(Color.FromRgb(0x3D, 0xDC, 0x97)) : (Brush)FindResource("Dim");
-            cap.Box.Background = has ? MappedCapBg : UnmappedCapBg;
-            cap.Box.BorderBrush = cap.Input == _selKeyInput ? SelStroke : new SolidColorBrush(has ? Color.FromRgb(0x3D, 0xDC, 0x97) : Color.FromRgb(0x55, 0x33, 0x64));
+            cap.MapText.Foreground = has ? new SolidColorBrush(green) : (Brush)FindResource("Dim");
+            cap.Box.Background = has && !inherited ? MappedCapBg : UnmappedCapBg;
+            cap.Box.BorderBrush = cap.Input == _selKeyInput ? SelStroke : new SolidColorBrush(has ? green : Color.FromRgb(0x55, 0x33, 0x64));
             cap.Box.BorderThickness = new Thickness(cap.Input == _selKeyInput ? 2.5 : 1.5);
         }
     }
@@ -1200,10 +1247,16 @@ public partial class MainWindow : Window
             return;
         }
 
-        var binds = _cur.Bindings.Where(b => string.Equals(b.Input, _selKeyInput, StringComparison.OrdinalIgnoreCase)).ToList();
+        var (binds, inherited, replaced) = KbBindsFor(_selKeyInput);
+        string scName = IsGlobalScenario(_kbScenario) ? "All Scenarios" : _kbScenario;
+        string key = InputNames.Pretty(_selKeyInput);
         KbSelSub.Text = binds.Count == 0
-            ? "No controller output assigned yet. Add one below (you can even bind one action on Single Tap and a different action on Long Hold or Double Tap!):"
-            : $"{binds.Count} controller action(s) bound to {InputNames.Pretty(_selKeyInput)}:";
+            ? $"Nothing bound in {scName} yet. Add one below (you can even bind one action on Single Tap and a different action on Long Hold or Double Tap!):"
+            : inherited
+                ? $"{key} has no {scName} binding, so it uses its All Scenarios binding below (editing it changes every scenario). Add an action to give {key} its own {scName} binding:"
+                : $"{binds.Count} controller action(s) bound to {key} in {scName}:";
+        if (replaced.Count > 0)
+            KbSelSub.Text += $"\n(Replaces the All Scenarios binding {string.Join(" + ", replaced.Select(r => InputNames.ShortTarget(r.Target, _controllerType)))} while in {scName}.)";
 
         foreach (var b in binds)
         {
@@ -1259,13 +1312,13 @@ public partial class MainWindow : Window
 
         var addBtn = new Button
         {
-            Content = $"＋ Add Action to {InputNames.Pretty(_selKeyInput)}",
+            Content = $"＋ Add {scName} Action to {key}",
             FontWeight = FontWeights.Bold,
             Margin = new Thickness(0, 4, 0, 0)
         };
         addBtn.Click += (_, _) =>
         {
-            _cur.Bindings.Add(new Binding { Input = _selKeyInput, Target = PadTarget.A });
+            _cur.Bindings.Add(new Binding { Input = _selKeyInput, Target = PadTarget.A, Scenario = IsGlobalScenario(_kbScenario) ? "All" : _kbScenario });
             Changed();
             BuildKeyInspector();
         };
