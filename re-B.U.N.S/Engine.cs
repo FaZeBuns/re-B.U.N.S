@@ -146,6 +146,10 @@ public sealed class Engine : IDisposable
     /// </summary>
 
     /// <summary>Switch scenario from outside the input hooks (e.g. HUD-based auto switching); thread-safe like the hotkeys.</summary>
+    long _lastEnterExitMs;
+    /// <summary>Tick count of the last F (Enter / Exit Vehicle) press while the pad is active, 0 if none.</summary>
+    public long LastEnterExitMs => Volatile.Read(ref _lastEnterExitMs);
+
     public void SetScenario(string scenario)
     {
         if (string.Equals(CurrentScenario, scenario, StringComparison.OrdinalIgnoreCase)) return;
@@ -408,6 +412,8 @@ public sealed class Engine : IDisposable
         bool isDown = msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN;
         int code = (int)k.vkCode & 0xFF;
         _rawDown[code] = isDown;
+        // F = Enter / Exit Vehicle: the vehicle detector decides quickly in the seconds after it
+        if (isDown && code == 0x46 && Running && Active) Volatile.Write(ref _lastEnterExitMs, Environment.TickCount64);
 
         if (isDown && Capture is { } cap)
         {

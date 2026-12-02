@@ -12,8 +12,8 @@ namespace ReBuns;
 /// </summary>
 sealed class VehicleClassifier : IDisposable
 {
-    const int InW = 256, InH = 144, Window = 5;
-    const double ToVehicle = 0.9, ToFoot = 0.1;
+    const int InW = 256, InH = 144, Window = 8;
+    const double ToVehicle = 0.95, ToFoot = 0.05;
     const string Foot = "On Foot", Veh = "Land / Water Vehicles";
 
     readonly Cv.Dnn.Net _net;
@@ -54,7 +54,13 @@ sealed class VehicleClassifier : IDisposable
         return 1.0 / (1.0 + Math.Exp(a - b));
     }
 
-    /// <summary>Classifies, averages over the last second and switches the scenario when it's clear.</summary>
+    // After F (Enter / Exit Vehicle) the answer is about to change, so a few checks taken after the press are enough
+    // and the bar is lower; the rest of the time it needs a long, near-certain run (cutscenes, menus, walking past cars).
+    const long ArmedMs = 5000; const int ArmedN = 3; const double ArmedVeh = 0.7, ArmedFoot = 0.3;
+    readonly Queue<double> _afterPress = new();
+    long _seenPress; bool _armedDone;
+
+    /// <summary>Classifies, averages recent checks and switches the scenario when it's clear.</summary>
     public void Update(Cv.Mat bgraFull, Engine engine)
     {
         Last = Classify(bgraFull);
@@ -62,21 +68,44 @@ sealed class VehicleClassifier : IDisposable
         while (_recent.Count > Window) _recent.Dequeue();
         double sum = 0; foreach (var p in _recent) sum += p;
         Average = sum / _recent.Count;
+
+        long press = engine.LastEnterExitMs, now = Environment.TickCount64;
+        if (press != _seenPress) { _seenPress = press; _afterPress.Clear(); _armedDone = false; }
+        if (press != 0 && !_armedDone && now - press <= ArmedMs)
+        {
+            _afterPress.Enqueue(Last);
+            while (_afterPress.Count > ArmedN) _afterPress.Dequeue();
+            if (_afterPress.Count == ArmedN)
+            {
+                double s = 0; foreach (var p in _afterPress) s += p;
+                if (TrySwitch(engine, s / ArmedN, ArmedVeh, ArmedFoot, "after F")) { _armedDone = true; _recent.Clear(); }
+            }
+            return;
+        }
         if (_recent.Count < Window) return;
-        string cur = engine.CurrentScenario;
-        if (Average >= ToVehicle && string.Equals(cur, Foot, StringComparison.OrdinalIgnoreCase))
-        {
-            engine.SetScenario(Veh);
-            PromptLog.Write($"Vehicle detector: in a vehicle ({Average:P0}) -> {Veh}");
-        }
-        else if (Average <= ToFoot && string.Equals(cur, Veh, StringComparison.OrdinalIgnoreCase))
-        {
-            engine.SetScenario(Foot);
-            PromptLog.Write($"Vehicle detector: on foot ({Average:P0}) -> {Foot}");
-        }
+        TrySwitch(engine, Average, ToVehicle, ToFoot, "");
     }
 
-    public void Reset() { _recent.Clear(); Average = -1; Last = -1; }
+    static bool TrySwitch(Engine engine, double avg, double toVeh, double toFoot, string why)
+    {
+        string cur = engine.CurrentScenario;
+        string tag = why.Length > 0 ? $", {why}" : "";
+        if (avg >= toVeh && string.Equals(cur, Foot, StringComparison.OrdinalIgnoreCase))
+        {
+            engine.SetScenario(Veh);
+            PromptLog.Write($"Vehicle detector: in a vehicle ({avg:P0}{tag}) -> {Veh}");
+            return true;
+        }
+        if (avg <= toFoot && string.Equals(cur, Veh, StringComparison.OrdinalIgnoreCase))
+        {
+            engine.SetScenario(Foot);
+            PromptLog.Write($"Vehicle detector: on foot ({avg:P0}{tag}) -> {Foot}");
+            return true;
+        }
+        return false;
+    }
+
+    public void Reset() { _recent.Clear(); _afterPress.Clear(); _armedDone = false; Average = -1; Last = -1; }
 
     public void Dispose() { _net.Dispose(); _small.Dispose(); _bgr.Dispose(); }
 }

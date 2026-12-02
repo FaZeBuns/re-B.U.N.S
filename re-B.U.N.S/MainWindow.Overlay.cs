@@ -206,7 +206,7 @@ public partial class MainWindow
         addCheck(c, "Record scenario samples (for the vehicle detector)", s.RecordScenarioSamples, v => { s.RecordScenarioSamples = v; s.Save(); });
         c.Children.Add(new TextBlock
         {
-            Text = "While the pad is locked, saves a small screenshot about once a second into a folder named after the current scenario. Keep the scenario right with F1-F4 as you play (the vehicle detector is paused while recording). Frames from the first 2 s after a scenario change, and frames that barely changed, are skipped. Even with the prompt overlay off, the stream must be the game window above.",
+            Text = "While the pad is locked, saves a small screenshot about once a second into a folder named after the current scenario. Keep the scenario right with F1-F4 as you play; the vehicle detector keeps switching if it's on, so fix any wrong switch straight away. Frames from the first 2 s after a scenario change, the first 3 s after pressing F (getting in / out), and frames that barely changed are skipped. Even with the prompt overlay off, the stream must be the game window above.",
             FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 4)
         });
         var samplesBtn = new Button

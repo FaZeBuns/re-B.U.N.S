@@ -764,10 +764,12 @@ public sealed class PromptDetector : IDisposable
     // its labels must come from the scenario the player sets).
     bool HudWanted => (AppSettings.Instance.AutoScenarioFromPicture || AppSettings.Instance.RecordScenarioSamples) && _engine.Running && _engine.Locked;
     // The picture detector replaces the minimap one when both are on.
-    static bool PictureSwitchOn => AppSettings.Instance.AutoScenarioFromPicture && !AppSettings.Instance.RecordScenarioSamples;
+    static bool PictureSwitchOn => AppSettings.Instance.AutoScenarioFromPicture;
     /// <summary>What the HUD check sees right now ("" when off).</summary>
     public string HudStatus => !HudWanted ? "" : AppSettings.Instance.RecordScenarioSamples
-        ? $"recording samples ({_rec?.Saved ?? 0} this session)" : (_vc?.Seen ?? "");
+        ? $"recording samples ({_rec?.Saved ?? 0} this session)" + (PictureSwitchOn && !string.IsNullOrEmpty(_vc?.Seen) ? $", {_vc.Seen}" : "")
+        : (_vc?.Seen ?? "");
+    const long SkipAfterEnterExitMs = 3000; // getting in / out frames are ambiguous and often filed under the old scenario
     VehicleClassifier _vc;
     bool _vcFailed;
 
@@ -777,7 +779,8 @@ public sealed class PromptDetector : IDisposable
     void CheckHud()
     {
         if (!HudWanted) { _vc?.Reset(); return; }
-        if (AppSettings.Instance.RecordScenarioSamples)
+        long lastF = _engine.LastEnterExitMs;
+        if (AppSettings.Instance.RecordScenarioSamples && (lastF == 0 || Environment.TickCount64 - lastF > SkipAfterEnterExitMs))
         {
             try
             {
