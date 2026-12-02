@@ -1597,6 +1597,35 @@ public sealed class PromptOverlayWindow : Window
         public bool HasPrev;
     }
     readonly List<Motion> _motion = new();
+
+    // ---- Label-motion trace (debugging choppy labels): measurements, per-display-frame positions, capture arrivals ----
+    StringBuilder _trace;
+    double _traceUntil;
+    public static readonly string TracePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "re-B.U.N.S", "label-trace.csv");
+
+    /// <summary>Records label motion for <paramref name="seconds"/> s, then writes label-trace.csv. UI thread.</summary>
+    public void StartTrace(int seconds)
+    {
+        while (WindowCapture.Arrivals.TryDequeue(out _)) { }
+        _trace = new StringBuilder("kind,t_ms,i,a,b,c,d,e\n");
+        _traceUntil = NowMs() + seconds * 1000.0;
+        WindowCapture.TraceArrivals = true;
+        PromptLog.Write($"Label trace: recording {seconds} s");
+    }
+
+    void TraceTick(double now)
+    {
+        if (_trace == null) return;
+        while (WindowCapture.Arrivals.TryDequeue(out long a))
+            _trace.Append(CultureInfo.InvariantCulture, $"A,{a * 1000.0 / Stopwatch.Frequency:F2}\n");
+        if (now < _traceUntil) return;
+        WindowCapture.TraceArrivals = false;
+        try { File.WriteAllText(TracePath, _trace.ToString()); PromptLog.Write("Label trace saved: " + TracePath); }
+        catch (Exception ex) { PromptLog.Write("Label trace save failed", ex); }
+        _trace = null;
+    }
+
+    void TraceLine(string line) { if (_trace != null) _trace.Append(line).Append('\n'); }
     static double NowMs() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; // same clock as capture stamps
     double _lastFrameMs;
     bool _animating;
@@ -1733,6 +1762,13 @@ public sealed class PromptOverlayWindow : Window
             return;
         }
 
+        if (_trace != null)
+        {
+            double tn = NowMs();
+            for (int i = 0; i < s.Hits.Length; i++)
+                TraceLine(string.Create(CultureInfo.InvariantCulture, $"M,{tn:F2},{i},{s.Hits[i].Cx:F2},{s.Hits[i].Cy:F2},{s.Hits[i].Stamp * 1000.0 / Stopwatch.Frequency:F2},{s.Hits[i].Target}"));
+            TraceTick(tn);
+        }
         var labels = s.Hits.Select(h => LabelFor(h.Target, s.Scenario)).ToArray();
         string sig = s.TargetRect + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{h.Rect.Width}x{h.Rect.Height}@{Math.Round(h.Cx * 4)},{Math.Round(h.Cy * 4)}:{labels[i].Text}"));
         if (IsVisible && sig == _lastSig) return;
@@ -1930,9 +1966,11 @@ public sealed class PromptOverlayWindow : Window
             Spring(ref m.Y, ref m.W, py, lead ? m.VY : 0, dt);
             var b = (FrameworkElement)_canvas.Children[i];
             Canvas.SetLeft(b, m.X - b.Width / 2); Canvas.SetTop(b, m.Y - b.Height / 2);
+            if (_trace != null) TraceLine(string.Create(CultureInfo.InvariantCulture, $"F,{now:F2},{i},{m.X / _k:F2},{m.Y / _k:F2},{px / _k:F2},{py / _k:F2},{dt:F2}"));
             if (Math.Abs(px - m.X) > 0.2 || Math.Abs(py - m.Y) > 0.2 || Math.Abs(m.U) + Math.Abs(m.W) > 0.002 || age < 150) moving = true;
         }
         EnsureView(new WindowInteropHelper(this).Handle);
+        if (_trace != null) TraceTick(now);
         if (!moving) StopAnimating(); // idle: no per-frame work while labels sit still
     }
 }

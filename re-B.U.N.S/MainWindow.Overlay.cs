@@ -229,6 +229,15 @@ public partial class MainWindow
         samplesBtn.ToolTipOpening += (_, _) => samplesBtn.ToolTip = "Saved so far: " + SampleRecorder.Summary();
         c.Children.Add(samplesBtn);
 
+        var traceBtn = new Button
+        {
+            Content = "Record label trace (60 s)", HorizontalAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 0, 8),
+            ToolTip = "For fixing choppy labels: click, then within 60 s move around with a prompt on screen. Saves label-trace.csv next to crash.log."
+        };
+        traceBtn.Click += (_, _) => _ovWindow?.StartTrace(60);
+        c.Children.Add(traceBtn);
+
         // Teach
         _ovTeachBtn = new Button { Content = "Teach icon (3 s countdown)", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(14, 6, 14, 6) };
         _ovTeachBtn.Click += (_, _) => StartTeachCountdown();
