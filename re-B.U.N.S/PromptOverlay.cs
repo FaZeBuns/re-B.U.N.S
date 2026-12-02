@@ -764,11 +764,36 @@ public sealed class PromptDetector : IDisposable
     /// <summary>What the HUD check sees right now ("" when off).</summary>
     public string HudStatus => HudWanted ? (_hud?.Seen ?? "") : "";
 
+    readonly Cv.Mat _starBgra = new();
+
     void CheckHud()
     {
         if (!HudWanted) { _hud?.Reset(); return; }
-        try { (_hud ??= new HudScenario()).Update(_gray, _engine); }
+        try
+        {
+            var star = HudScenario.StarArea(_gray.Width, _gray.Height);
+            bool haveStar = ReadColor(star, _starBgra);
+            (_hud ??= new HudScenario()).Update(_gray, haveStar ? _starBgra : null, _engine);
+        }
         catch (Exception ex) { PromptLog.Write("HUD scenario check failed", ex); }
+    }
+
+    /// <summary>BGRA copy of <paramref name="area"/> (target-relative) of the frame CaptureFrame just read.</summary>
+    bool ReadColor(Drw.Rectangle area, Cv.Mat bgraOut)
+    {
+        var wc = Volatile.Read(ref _wcap);
+        if (wc != null && !wc.Closed && wc.FrameId > 0) return wc.GrabBgra(area, bgraOut);
+        if (_bmp == null) return false;
+        area = Drw.Rectangle.Intersect(area, new Drw.Rectangle(0, 0, _bmp.Width, _bmp.Height));
+        if (area.Width <= 0 || area.Height <= 0) return false;
+        var data = _bmp.LockBits(area, Drw.Imaging.ImageLockMode.ReadOnly, Drw.Imaging.PixelFormat.Format32bppRgb);
+        try
+        {
+            using var src = Cv.Mat.FromPixelData(area.Height, area.Width, Cv.MatType.CV_8UC4, data.Scan0, data.Stride);
+            src.CopyTo(bgraOut);
+        }
+        finally { _bmp.UnlockBits(data); }
+        return true;
     }
 
     void ScanOnce(long now)

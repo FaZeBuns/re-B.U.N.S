@@ -213,6 +213,12 @@ public sealed class WindowCapture : IDisposable
     /// if none arrives. The area is clipped to the frame. <paramref name="frameId"/>/<paramref name="stamp"/>: the frame used.
     /// </summary>
     public bool Grab(Drw.Rectangle area, Cv.Mat grayOut, long newerThan, int waitMs, out long frameId, out long stamp)
+        => GrabCore(area, grayOut, newerThan, waitMs, out frameId, out stamp, color: false);
+
+    /// <summary>Like Grab, but copies <paramref name="area"/> of the latest frame as BGRA (small HUD reads).</summary>
+    public bool GrabBgra(Drw.Rectangle area, Cv.Mat bgraOut) => GrabCore(area, bgraOut, -1, 0, out _, out _, color: true);
+
+    bool GrabCore(Drw.Rectangle area, Cv.Mat grayOut, long newerThan, int waitMs, out long frameId, out long stamp, bool color)
     {
         lock (_lock)
         {
@@ -242,7 +248,8 @@ public sealed class WindowCapture : IDisposable
             try
             {
                 using var src = Cv.Mat.FromPixelData(area.Height, area.Width, Cv.MatType.CV_8UC4, map.DataPointer, (long)map.RowPitch);
-                Cv.Cv2.CvtColor(src, grayOut, Cv.ColorConversionCodes.BGRA2GRAY);
+                if (color) src.CopyTo(grayOut);
+                else Cv.Cv2.CvtColor(src, grayOut, Cv.ColorConversionCodes.BGRA2GRAY);
             }
             finally { _ctx.Unmap(_staging, 0); }
             return true;

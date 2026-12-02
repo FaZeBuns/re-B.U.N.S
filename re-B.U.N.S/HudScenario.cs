@@ -18,6 +18,30 @@ public sealed class HudScenario : IDisposable
     public const string OnFoot = "On Foot", Vehicles = "Land / Water Vehicles";
     const double ArrowOn = 0.65, ArrowOff = 0.50, MoneyOn = 0.70;
     const int VehicleFrames = 2, FootFrames = 5; // consecutive checks (~5/s) before a change counts
+    // Wanted level: the minimap stays visible on foot (dark red), so the minimap can't tell driving from walking.
+    // Detected by the filled red star in the top-right star slot: 45 red pixels on wanted captures, 0-5 otherwise.
+    const int WantedRedPixels1080 = 20, WantedHoldMs = 3000;
+    long _wantedUntil;      // TickCount64: treat as wanted until then (stars flash while evading)
+    bool _enforceNext;      // after a wanted level: the next stable reading sets the scenario even if unchanged
+
+    /// <summary>The rightmost wanted-star slot (target-relative px) for a frame of this size.</summary>
+    public static System.Drawing.Rectangle StarArea(int w, int h)
+    {
+        double s = h / 1080.0;
+        return new System.Drawing.Rectangle((int)(w - 72 * s), (int)(20 * s), Math.Max(4, (int)(52 * s)), Math.Max(4, (int)(46 * s)));
+    }
+
+    static int RedPixels(Cv.Mat bgra)
+    {
+        int n = 0;
+        for (int y = 0; y < bgra.Height; y++)
+            for (int x = 0; x < bgra.Width; x++)
+            {
+                var p = bgra.At<Cv.Vec4b>(y, x); // B, G, R, A
+                if (p.Item2 > 110 && p.Item2 - p.Item1 > 55 && p.Item2 - p.Item0 > 45) n++;
+            }
+        return n;
+    }
 
     readonly Cv.Mat _arrow, _money;     // 1080p templates (gray)
     Cv.Mat _arrowS, _arrowM, _moneyS, _moneyM, _res = new();
@@ -83,11 +107,22 @@ public sealed class HudScenario : IDisposable
     }
 
     /// <summary>One check on a full game frame (gray, target resolution). Switches the engine's scenario on a stable change.</summary>
-    public void Update(Cv.Mat gray, Engine engine)
+    public void Update(Cv.Mat gray, Cv.Mat starBgra, Engine engine)
     {
         if (gray == null || gray.Empty() || gray.Height < 200) return;
         Scale(gray.Height);
         double s = gray.Height / 1080.0, slack = 22 * s;
+
+        long now = Environment.TickCount64;
+        if (starBgra != null && !starBgra.Empty() && RedPixels(starBgra) >= WantedRedPixels1080 * s * s) _wantedUntil = now + WantedHoldMs;
+        if (now < _wantedUntil)
+        {
+            // Wanted: the minimap shows on foot too, so the rule is paused (the scenario stays; F1-F4 still work).
+            // F can't be used as an enter/exit signal here: it also breaks into safes during robberies.
+            _pending = null; _pendingCount = 0; _enforceNext = true;
+            Seen = "wanted level → auto-switch paused (F1-F4 still work)";
+            return;
+        }
         // minimap arrow: centre (179, 64 px above the bottom) in 1080p; money icons: centre 47 px from the right, y 42 / 81
         double arrow = Score(gray, _arrowS, _arrowM, 179 * s - _arrowS.Width / 2.0, gray.Height - 64 * s - _arrowS.Height / 2.0, slack);
         double money = Score(gray, _moneyS, _moneyM, gray.Width - (47 + 14) * s, 26 * s, slack);
@@ -101,13 +136,14 @@ public sealed class HudScenario : IDisposable
             _ => "unsure"
         };
         if (state is null or "dpad") { _pending = null; _pendingCount = 0; return; }
-        if (state == _stable) { _pending = null; _pendingCount = 0; return; }
+        if (state == _stable && !_enforceNext) { _pending = null; _pendingCount = 0; return; }
         if (state != _pending) { _pending = state; _pendingCount = 0; }
         if (++_pendingCount < (state == "vehicle" ? VehicleFrames : FootFrames)) return;
 
         bool first = _stable == null;
         _stable = state; _pending = null; _pendingCount = 0;
-        if (first && state == "foot") return; // starting up on foot: nothing to undo
+        bool enforce = _enforceNext; _enforceNext = false;
+        if (first && state == "foot" && !enforce) return; // starting up on foot: nothing to undo
         string cur = engine.CurrentScenario ?? "";
         if (state == "vehicle" && (cur.Equals(OnFoot, StringComparison.OrdinalIgnoreCase) || cur.Equals("Melee", StringComparison.OrdinalIgnoreCase)))
             engine.SetScenario(Vehicles);
@@ -116,7 +152,7 @@ public sealed class HudScenario : IDisposable
     }
 
     /// <summary>Forget the stable state (pad unlocked / feature turned off).</summary>
-    public void Reset() { _stable = null; _pending = null; _pendingCount = 0; Seen = ""; }
+    public void Reset() { _stable = null; _pending = null; _pendingCount = 0; Seen = ""; _wantedUntil = 0; _enforceNext = false; }
 
     public void Dispose()
     {
