@@ -256,8 +256,10 @@ public partial class MainWindow : Window
             .Select(k => IsKeySet(k) ? InputNames.Pretty(k) : "-").ToList();
         if (sc.Any(k => k != "-")) parts.Add($"[{string.Join(" / ", sc)}] = Switch Scenario");
 
+        // Ctrl + Alt + Delete always stops; show the custom stop key only when it is something else
+        bool stopIsCtrlAltDel = IsKeySet(s.HotkeyStop) && s.StopRequiresCtrlAlt && s.HotkeyStop is "Delete" or "Back";
         parts.Add("[CTRL+ALT+DEL] = Stop");
-        if (IsKeySet(s.HotkeyStop))
+        if (IsKeySet(s.HotkeyStop) && !stopIsCtrlAltDel)
             parts.Add($"[{(s.StopRequiresCtrlAlt ? "CTRL+ALT+" : "")}{InputNames.Pretty(s.HotkeyStop).ToUpperInvariant()}] = Stop");
         Footer.Text = string.Join("   ·   ", parts);
     }
@@ -1058,17 +1060,6 @@ public partial class MainWindow : Window
         AddKeyCap("▼", "Down", 590, 370, 46, 40);
         AddKeyCap("▶", "Right", 640, 370, 46, 40);
 
-        var legend = new TextBlock
-        {
-            Text = "Click any key or mouse button to configure Single Tap, Long Hold (◎), or Double-Tap actions.",
-            FontSize = 12,
-            Foreground = (Brush)FindResource("Dim"),
-            Width = 500,
-            TextWrapping = TextWrapping.Wrap
-        };
-        Canvas.SetLeft(legend, 16);
-        Canvas.SetTop(legend, 342);
-        KbCanvas.Children.Add(legend);
 
         var mouseShell = new Border
         {
@@ -1208,7 +1199,7 @@ public partial class MainWindow : Window
     {
         KbKeyboardView.Visibility = table ? Visibility.Collapsed : Visibility.Visible;
         KbTableView.Visibility = table ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var el in new FrameworkElement[] { KbScenarioCombo, KbScenarioHint }) el.Visibility = table ? Visibility.Collapsed : Visibility.Visible;
+        foreach (var el in new FrameworkElement[] { KbScenarioLabel, KbScenarioCombo, KbScenarioHint }) el.Visibility = table ? Visibility.Collapsed : Visibility.Visible;
         var on = (Brush)FindResource("Accent");
         KbViewKeyboardBtn.BorderBrush = table ? null : on;
         KbViewTableBtn.BorderBrush = table ? on : null;
