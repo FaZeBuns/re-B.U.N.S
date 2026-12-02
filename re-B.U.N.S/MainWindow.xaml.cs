@@ -1769,9 +1769,9 @@ public partial class MainWindow : Window
 
         AddSlider(c2, "Horizontal Look Sensitivity (X)", 1, 60, p.Mouse.SensitivityX, v => p.Mouse.SensitivityX = v);
         AddSlider(c2, "Vertical Look Sensitivity (Y)", 1, 60, p.Mouse.SensitivityY, v => p.Mouse.SensitivityY = v);
-        AddSlider(c2, "Anti-Deadzone % (Initial Stick Deflection — overcomes GTA 6 stick deadzone)", 0, 60, p.Mouse.AntiDeadzone, v => p.Mouse.AntiDeadzone = v);
+        AddSlider(c2, "Anti-Deadzone % (overcomes GTA 6's stick deadzone — if tiny corrections overshoot, lower it until small moves just still register)", 0, 60, p.Mouse.AntiDeadzone, v => p.Mouse.AntiDeadzone = v);
         AddSlider(c2, "Aim Response Curve (1.0 = Linear, <1 = Faster Start, >1 = Precision Aim)", 0.3, 3.0, p.Mouse.Curve, v => p.Mouse.Curve = v);
-        AddSlider(c2, "Mouse Smoothing Window (ms)", 0, 60, p.Mouse.SmoothingMs, v => p.Mouse.SmoothingMs = v);
+        AddSlider(c2, "Mouse Smoothing Window (ms) — lower = snappier, higher = smoother (the camera stops this long after the mouse)", 0, 60, p.Mouse.SmoothingMs, v => p.Mouse.SmoothingMs = v);
         AddSlider(c2, "Flick Carry (ms) — fast flicks past full stick still turn all the way (0 = off)", 0, 500, p.Mouse.FlickCarryMs, v => p.Mouse.FlickCarryMs = v);
         AddCheck(c2, "Invert Vertical Look (Y-Axis)", p.Mouse.InvertY, v => p.Mouse.InvertY = v);
 

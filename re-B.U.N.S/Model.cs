@@ -241,7 +241,7 @@ public class MouseSettings
     public double SmoothingMs { get; set; } = 12.0;
     public bool InvertY { get; set; }
     /// <summary>Flick carry: mouse movement beyond full stick is kept and paid out by holding full stick up to this long (0 = off).</summary>
-    public double FlickCarryMs { get; set; } = 250.0;
+    public double FlickCarryMs { get; set; } = 400.0;
 }
 
 public class Profile

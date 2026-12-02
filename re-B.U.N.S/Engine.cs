@@ -626,6 +626,7 @@ public sealed class Engine : IDisposable
         Native.timeBeginPeriod(1);
         var sw = Stopwatch.StartNew();
         double last = 0, vx = 0, vy = 0;
+        var mouseVel = new MouseVelocity();
         double hx = 0, hy = 0; bool holding = false; // stick-hold position (unit circle)
         double fcx = 0, fcy = 0;                      // flick carry: turn owed beyond full stick (stick-units x ms)
         long nextProcCheck = 0;
@@ -749,7 +750,7 @@ public sealed class Engine : IDisposable
                     // Stick hold: the mouse moves the stick like a thumb and it STAYS there (no spring back to centre).
                     // Hold down -> stays fully down (hotwiring); move in circles -> the stick rotates along its edge
                     // (key cloner). Released -> back to centre and normal mouse look.
-                    if (!holding) { holding = true; hx = hy = 0; vx = vy = 0; fcx = fcy = 0; }
+                    if (!holding) { holding = true; hx = hy = 0; vx = vy = 0; fcx = fcy = 0; mouseVel.Reset(); }
                     double gy = ms.InvertY ? dy : -dy;
                     hx += dx / StickHoldCounts; hy += gy / StickHoldCounts;
                     Circle(ref hx, ref hy);
@@ -759,21 +760,9 @@ public sealed class Engine : IDisposable
                 else if (active && ms.Stick != MouseStick.None)
                 {
                     if (holding) { holding = false; hx = hy = 0; }
-                    // Exponential low-pass velocity filter (polling-rate independent for 125Hz–1000Hz mice)
-                    double tau = Math.Clamp(ms.SmoothingMs, 2.0, 40.0);
-                    double decay = Math.Exp(-dt / tau);
-                    vx = vx * decay + (dx / tau);
-                    vy = vy * decay + (dy / tau);
-
-                    // Crisp stop-cutoff so camera never floats/drifts after mouse stops moving
-                    long idleMs = tick - Volatile.Read(ref _lastMoveTick);
-                    if (dx == 0 && dy == 0 && idleMs > Math.Max(14, tau * 1.4))
-                    {
-                        vx *= 0.45;
-                        vy *= 0.45;
-                        if (Math.Abs(vx) < 0.015) vx = 0;
-                        if (Math.Abs(vy) < 0.015) vy = 0;
-                    }
+                    // Mouse speed over a short rolling window (see MouseVelocity): low lag, no coasting after the
+                    // mouse stops, and the turn stays proportional to the distance moved.
+                    (vx, vy) = mouseVel.Step(now, dx, dy, ms.SmoothingMs);
 
                     double ix = vx * ms.SensitivityX / 60.0, iy = -vy * ms.SensitivityY / 60.0;
                     if (ms.InvertY) iy = -iy;
@@ -825,7 +814,7 @@ public sealed class Engine : IDisposable
                         }
                     }
                 }
-                else { vx = vy = 0; fcx = fcy = 0; }
+                else { vx = vy = 0; fcx = fcy = 0; mouseVel.Reset(); }
 
                 // Weapon wheel slot pick: wheel button held for WeaponWheelHoldMs; the look stick (the one the mouse drives)
                 // pointed at the slot from shortly after the press until just after the button is released.

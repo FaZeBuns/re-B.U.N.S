@@ -634,6 +634,7 @@ public sealed class MacEngine : IDisposable
     public void StepTick(double dtMs)
     {
         long tick = Environment.TickCount64;
+        _nowMs += dtMs;
         Profile p; CBind[] binds;
         lock (_lock) { p = _profile; binds = _binds; }
         if (p == null) return;
@@ -737,7 +738,7 @@ public sealed class MacEngine : IDisposable
             // Stick hold: the mouse moves the stick like a thumb and it STAYS there (no spring back to centre).
             // Hold down -> stays fully down (hotwiring); move in circles -> the stick rotates along its edge
             // (key cloner). Released -> back to centre and normal mouse look.
-            if (!_holding) { _holding = true; _hx = _hy = 0; _vx = _vy = 0; _fcx = _fcy = 0; }
+            if (!_holding) { _holding = true; _hx = _hy = 0; _vx = _vy = 0; _fcx = _fcy = 0; _mouseVel.Reset(); }
             double gy = ms.InvertY ? dy : -dy;
             _hx += dx / StickHoldCounts; _hy += gy / StickHoldCounts;
             Circle(ref _hx, ref _hy);
@@ -747,18 +748,9 @@ public sealed class MacEngine : IDisposable
         else if (active && ms.Stick != MouseStick.None)
         {
             if (_holding) { _holding = false; _hx = _hy = 0; }
-            double tau = Math.Clamp(ms.SmoothingMs, 2.0, 40.0);
-            double decay = Math.Exp(-dt / tau);
-            _vx = _vx * decay + (dx / tau);
-            _vy = _vy * decay + (dy / tau);
-
-            if (dx == 0 && dy == 0 && (tick - _lastMoveTick) > Math.Max(14, tau * 1.4))
-            {
-                _vx *= 0.45;
-                _vy *= 0.45;
-                if (Math.Abs(_vx) < 0.015) _vx = 0;
-                if (Math.Abs(_vy) < 0.015) _vy = 0;
-            }
+            // Mouse speed over a short rolling window (shared MouseVelocity): low lag, no coasting after the
+            // mouse stops, and the turn stays proportional to the distance moved.
+            (_vx, _vy) = _mouseVel.Step(_nowMs, dx, dy, ms.SmoothingMs);
 
             double ix = _vx * ms.SensitivityX / 60.0, iy = -_vy * ms.SensitivityY / 60.0;
             if (ms.InvertY) iy = -iy;
@@ -802,7 +794,7 @@ public sealed class MacEngine : IDisposable
                 else { lx = Math.Clamp(lx + ox, -1, 1); ly = Math.Clamp(ly + oy, -1, 1); }
             }
         }
-        else { _vx = _vy = 0; _fcx = _fcy = 0; }
+        else { _vx = _vy = 0; _fcx = _fcy = 0; _mouseVel.Reset(); }
 
         // Weapon wheel slot pick: wheel button held for WeaponWheelHoldMs; the look stick (the one the mouse drives)
         // points at the slot from shortly before the wheel opens until just after the button is released.
@@ -837,6 +829,8 @@ public sealed class MacEngine : IDisposable
         };
     }
     double _vx, _vy;
+    readonly MouseVelocity _mouseVel = new();
+    double _nowMs; // engine time: the sum of tick dt's (the tick loop measures them with a Stopwatch)
     double _hx, _hy; bool _holding;   // stick-hold position (unit circle)
     double _fcx, _fcy;                // flick carry: turn owed beyond full stick (stick-units x ms)
     /// <summary>Mouse counts (pixels of raw movement) for a full stick deflection while the stick-hold key is held.</summary>

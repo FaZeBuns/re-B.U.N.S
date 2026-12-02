@@ -73,9 +73,12 @@
 - Optional **auto-switch to Aiming while holding right-click** (On Foot only).
 
 ### 🖱️ Mouse Aiming
-- Smooth, zero-lag mouse → stick engine: automatic cursor centering, polling-rate-independent filtering (`125 Hz–1000 Hz` mice), adjustable X/Y sensitivity, anti-deadzone, response curve, smoothing and Y invert.
-- **Flick carry:** fast flicks turn as far as the mouse moved instead of being capped at full stick.
+Your mouse drives the look stick so it feels as close to real mouse aim as a controller game allows:
+- **Responsive:** mouse speed is measured over a short rolling window, so the camera reacts within ~9 ms and **stops ~12 ms after your mouse does** — no floaty drift after a flick.
+- **Precise small corrections:** the turn stays proportional to how far you move, and even a 1-count nudge is held for one full game frame so the stream never drops it. The **anti-deadzone** skips GTA 6's stick deadzone, so tiny moves aren't swallowed.
+- **Fast turns — flick carry:** the game caps turning speed at full stick; flick faster than that and re-B.U.N.S keeps the stick at full until the camera has turned as far as your mouse moved (quick 180s included).
 - **Stick hold (`Mouse 4`):** while held, the mouse moves the stick like your thumb and it stays put — hotwiring (hold and move down) and the key cloner (hold and circle).
+- **Tune it your way:** separate X / Y sensitivity, anti-deadzone, response curve, smoothing window, flick carry and Y invert; works with any mouse from `125 Hz` to `1000 Hz+` (the cursor is locked to the centre, so it never hits a screen edge).
 
 ### 🔫 Weapon Wheel Slot Keys
 - Press **`1`–`8`** (remappable) to pick a Loadout wheel slot: re-B.U.N.S holds the wheel button and points the look stick at the slot (1 = top, then clockwise).

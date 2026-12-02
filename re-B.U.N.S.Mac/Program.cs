@@ -193,6 +193,20 @@ public static class Program
         for (int i = 0; i < 200; i++) engine.StepTick(4.0);
         Console.WriteLine($"Flick carry: {fullTicks} extra full-stick ticks after the flick ✓");
 
+        // 6d. Mouse filter: a tiny nudge holds the stick about one 60 fps frame; a real movement stops within one smoothing window
+        for (int i = 0; i < 400; i++) engine.StepTick(1.0);
+        short Look(PadSnapshot sn) => rebuns.Mouse.Stick == MouseStick.Left ? sn.LX : sn.RX;
+        engine.SimulateInputForTest(0, false, mouseDx: 1, mouseDy: 0);
+        int nudgeMs = 0;
+        for (int i = 0; i < 100; i++) { engine.StepTick(1.0); if (Look(engine.Snapshot) != 0) nudgeMs++; }
+        if (nudgeMs < 16 || nudgeMs > 20) throw new Exception($"Mouse filter: a 1-count nudge held the stick {nudgeMs} ms (expected ~17).");
+        for (int i = 0; i < 300; i++) { engine.SimulateInputForTest(0, false, mouseDx: 2, mouseDy: 0); engine.StepTick(1.0); }
+        int stopMs = 0;
+        while (stopMs < 200 && Look(engine.Snapshot) != 0) { engine.StepTick(1.0); stopMs++; }
+        double win = Math.Max(rebuns.Mouse.SmoothingMs, 3);
+        if (stopMs > win + 3) throw new Exception($"Mouse filter: the stick kept turning {stopMs} ms after the mouse stopped (window {win} ms).");
+        Console.WriteLine($"Mouse filter: 1-count nudge holds {nudgeMs} ms, stops {stopMs} ms after the mouse ✓");
+
         // 7. Scenario switching API
         engine.SetScenario(MacEngine.ScenarioVehicles);
         if (engine.CurrentScenario != MacEngine.ScenarioVehicles) throw new Exception("SetScenario did not switch.");

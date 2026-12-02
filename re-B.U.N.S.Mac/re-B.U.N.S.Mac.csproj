@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <Compile Include="..\re-B.U.N.S\Model.cs" Link="Model.cs" />
+    <Compile Include="..\re-B.U.N.S\MouseVelocity.cs" Link="MouseVelocity.cs" />
     <EmbeddedResource Include="Logo.png" LogicalName="Logo.png" />
     <EmbeddedResource Include="intro.mp3" LogicalName="intro.mp3" />
     <EmbeddedResource Include="..\assets\emulator.html" LogicalName="emulator.html" />
