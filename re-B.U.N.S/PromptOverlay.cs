@@ -312,6 +312,17 @@ public sealed class PromptIconStore
     public int Count { get { lock (_lock) return _icons.Count(i => IsBuiltIn(i.File)); } }
     /// <summary>Built-in icons only (icons taught by older versions are no longer used).</summary>
     public PromptIcon[] Snapshot() { lock (_lock) return _icons.Where(i => IsBuiltIn(i.File)).ToArray(); }
+
+    /// <summary>
+    /// Only the icons for the selected controller: the game shows one glyph family at a time, and matching both let a
+    /// PS5 icon win on an Xbox prompt (e.g. Y labelled with another button's key). The right-stick motion icons are shared.
+    /// </summary>
+    public PromptIcon[] Snapshot(ControllerType type)
+    {
+        bool ps = type == ControllerType.PlayStation;
+        return Snapshot().Where(i => IsPs(i.File) == ps || i.File.StartsWith("gta6menu_RStick", StringComparison.OrdinalIgnoreCase)).ToArray();
+    }
+    static bool IsPs(string file) => file.StartsWith("gta6menu_ps_", StringComparison.OrdinalIgnoreCase);
     static bool IsBuiltIn(string file) => file.StartsWith("gta6menu_", StringComparison.OrdinalIgnoreCase);
     public static string PathOf(PromptIcon i) => Path.Combine(Dir, i.File);
 
@@ -398,6 +409,7 @@ public sealed class PromptDetector : IDisposable
     readonly Thread _thread;
     readonly ManualResetEventSlim _stopEvt = new(false);
     volatile bool _stop, _reload = true;
+    ControllerType _tplType; // icon family the loaded templates are for
 
     // Capture buffers (reused between scans)
     Drw.Bitmap _bmp;
@@ -549,6 +561,7 @@ public sealed class PromptDetector : IDisposable
                     continue;
                 }
 
+                if (_engine.ControllerType != _tplType) _reload = true; // Xbox / PlayStation switched: other icon set
                 if (_reload) { _reload = false; lock (_sync) LoadTemplates(); }
                 ScanOnce(now);
                 _failures = 0;
@@ -645,7 +658,8 @@ public sealed class PromptDetector : IDisposable
         _tracks.Clear(); // tracks reference templates that are about to be disposed
         DisposeTemplates(scaledOnly: false);
         var list = new List<Tpl>();
-        foreach (var icon in _store.Snapshot())
+        _tplType = _engine.ControllerType;
+        foreach (var icon in _store.Snapshot(_tplType))
         {
             try
             {

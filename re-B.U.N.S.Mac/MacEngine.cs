@@ -205,6 +205,9 @@ public sealed class MacEngine : IDisposable
     Profile _profile;
     readonly object _lock = new();
 
+    /// <summary>Xbox or PlayStation (from the active profile): the prompt overlay matches that glyph family only.</summary>
+    public ControllerType ControllerType => _profile?.ControllerType ?? ControllerType.Xbox;
+
     record struct CBind(int Code, Binding B);
     CBind[] _binds = Array.Empty<CBind>();
     bool[] _mapped = new bool[InputNames.Max];

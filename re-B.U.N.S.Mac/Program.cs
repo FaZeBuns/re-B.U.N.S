@@ -46,8 +46,11 @@ public static class Program
                 MacAppSettings.Instance.BundledIconsVersion = 0;
                 store.InstallBundled();
                 using var eng = new MacEngine();
+                // --ps: match the PlayStation icon set (default Xbox, like the app)
+                if (args.Any(a => a.Equals("--ps", StringComparison.OrdinalIgnoreCase)))
+                    eng.SetProfile(new Profile { ControllerType = ControllerType.PlayStation });
                 using var pd = new PromptDetector(eng, store, _ => { });
-                foreach (var f in args.Skip(si + 1))
+                foreach (var f in args.Skip(si + 1).Where(a => !a.StartsWith("--")))
                 {
                     using var g = OpenCvSharp.Cv2.ImRead(f, OpenCvSharp.ImreadModes.Grayscale);
                     var found = pd.ScanFrameForTest(g);
