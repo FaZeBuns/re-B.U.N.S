@@ -2,7 +2,8 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net8.0-windows10.0.22621.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
@@ -12,9 +13,9 @@
     <AssemblyName>re-BUNS</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>ReBuns</RootNamespace>
-    <Version>1.6.8.4</Version>
-    <AssemblyVersion>1.6.8.4</AssemblyVersion>
-    <FileVersion>1.6.8.4</FileVersion>
+    <Version>1.6.8.5</Version>
+    <AssemblyVersion>1.6.8.5</AssemblyVersion>
+    <FileVersion>1.6.8.5</FileVersion>
     <Product>re-B.U.N.S</Product>
     <Company>FaZeBuns</Company>
     <Description>re-B.U.N.S — Native Windows Keyboard &amp; Mouse to Xbox Controller Remapper for GTA 6</Description>

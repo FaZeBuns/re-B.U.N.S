@@ -54,7 +54,7 @@ static class OvNative
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
-    public const uint WDA_EXCLUDEFROMCAPTURE = 0x11; // Windows 10 2004+: window is left out of screen captures
+    public const uint WDA_EXCLUDEFROMCAPTURE = 0x11, WDA_NONE = 0; // EXCLUDEFROMCAPTURE (Windows 10 2004+): left out of screen captures
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out Native.RECT r, int size);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int size);
     [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
@@ -138,25 +138,65 @@ static class WinInfo
                string.Equals(actual, wanted + ".exe", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Largest visible, non-minimized top-level window of the process (physical pixels).</summary>
-    public static Drw.Rectangle FindLargest(string exe)
+    /// <summary>
+    /// The app's visible, non-minimized top-level window (physical pixels): the largest one whose title contains
+    /// <paramref name="titleHint"/> (e.g. "xbox" for the browser tab on play.xbox.com), else the largest one.
+    /// </summary>
+    public static Drw.Rectangle FindTarget(string exe, string titleHint, out IntPtr hwnd)
     {
         var cache = new Dictionary<uint, string>();
-        var best = Drw.Rectangle.Empty;
-        long bestArea = 0;
+        var best = Drw.Rectangle.Empty; IntPtr bestH = IntPtr.Zero;
+        long bestArea = 0; bool bestHinted = false;
+        bool useHint = !string.IsNullOrWhiteSpace(titleHint);
         OvNative.EnumProc cb = (h, _) =>
         {
             if (!OvNative.IsWindowVisible(h) || OvNative.IsIconic(h)) return true;
             Native.GetWindowThreadProcessId(h, out var pid);
             if (!SameExe(ExeOf(pid, cache), exe) || Cloaked(h)) return true;
             var r = RectOf(h);
+            if (r.Width < 64 || r.Height < 64) return true;
+            bool hinted = useHint && TitleOf(h).Contains(titleHint, StringComparison.OrdinalIgnoreCase);
             long area = (long)r.Width * r.Height;
-            if (r.Width >= 64 && r.Height >= 64 && area > bestArea) { bestArea = area; best = r; }
+            if ((hinted && !bestHinted) || (hinted == bestHinted && area > bestArea)) { bestArea = area; best = r; bestH = h; bestHinted = hinted; }
             return true;
         };
         OvNative.EnumWindows(cb, IntPtr.Zero);
         GC.KeepAlive(cb);
+        hwnd = bestH;
         return best;
+    }
+
+    static string TitleOf(IntPtr h)
+    {
+        int len = OvNative.GetWindowTextLength(h);
+        if (len <= 0) return "";
+        var sb = new StringBuilder(len + 1);
+        OvNative.GetWindowText(h, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    /// <summary>Every visible titled top-level app window (browsers: one entry per browser window).</summary>
+    public static List<(string Exe, string Title)> ListWindows()
+    {
+        var cache = new Dictionary<uint, string>();
+        var list = new List<(string Exe, string Title)>();
+        uint self = (uint)Environment.ProcessId;
+        OvNative.EnumProc cb = (h, _) =>
+        {
+            if (!OvNative.IsWindowVisible(h)) return true;
+            if ((OvNative.GetWindowLongPtr(h, OvNative.GWL_EXSTYLE).ToInt64() & OvNative.WS_EX_TOOLWINDOW) != 0) return true;
+            Native.GetWindowThreadProcessId(h, out var pid);
+            if (pid == self || Cloaked(h)) return true;
+            string title = TitleOf(h);
+            if (title.Length == 0) return true;
+            string exe = ExeOf(pid, cache);
+            if (exe.Length == 0) return true;
+            list.Add((exe, title));
+            return true;
+        };
+        OvNative.EnumWindows(cb, IntPtr.Zero);
+        GC.KeepAlive(cb);
+        return list;
     }
 
     /// <summary>Distinct processes that currently own a visible titled top-level window (first title wins).</summary>
@@ -416,18 +456,21 @@ public sealed class PromptDetector : IDisposable
             case OverlayState.Off: return "Off";
             case OverlayState.NotLocked: return "Waiting — pad not locked";
             case OverlayState.NoIcons: return "No icons taught yet";
-            case OverlayState.NoTarget: return $"Waiting — {AppSettings.Instance.OverlayTargetProcess} window not found";
+            case OverlayState.NoTarget: return $"Waiting — {AppSettings.Instance.OverlayTargetProcess} window not found (minimized?)";
             case OverlayState.Error: return $"Error: {_error} (see crash.log)";
             default:
                 return string.Create(CultureInfo.InvariantCulture,
-                    $"Scanning {_targetDesc} ({(ThoroughActive ? "thorough mode" : "bright-blob mode")}): {ScansPerSec:0.#} scans/s, {AvgScanMs:0.#} ms per scan (capture {CaptureMs:0.#} ms · match {MatchMs:0.#} ms), {IconCount} icons");
+                    $"Scanning {_targetDesc}{(WindowCaptureActive ? " (window capture)" : "")} ({(ThoroughActive ? "thorough mode" : "bright-blob mode")}): {ScansPerSec:0.#} scans/s, {AvgScanMs:0.#} ms per scan (capture {CaptureMs:0.#} ms · match {MatchMs:0.#} ms), {IconCount} icons");
         }
     }
 
     /// <summary>Resolves the capture target now. Falls back to the monitor under the cursor if the pad never locked.</summary>
-    public bool TryResolveTarget(out Drw.Rectangle rect, out string desc)
+    public bool TryResolveTarget(out Drw.Rectangle rect, out string desc) => TryResolveTarget(out rect, out desc, out _);
+
+    bool TryResolveTarget(out Drw.Rectangle rect, out string desc, out IntPtr hwnd)
     {
         string proc = AppSettings.Instance.OverlayTargetProcess;
+        hwnd = IntPtr.Zero;
         if (string.IsNullOrWhiteSpace(proc))
         {
             rect = _engine.LockedMonitorBounds;
@@ -437,10 +480,40 @@ public sealed class PromptDetector : IDisposable
         }
         else
         {
-            rect = WinInfo.FindLargest(proc);
+            rect = WinInfo.FindTarget(proc, AppSettings.Instance.OverlayTargetTitle, out hwnd);
             desc = proc;
         }
         return rect.Width >= 64 && rect.Height >= 64;
+    }
+
+    // ---- Window capture (an app window target): only that window's own pixels, never other windows on top ----
+    WindowCapture _wcap;   // created/replaced/disposed by the scan thread; read by the follow thread
+    long _wcapRetryAt;
+
+    /// <summary>True while the detector reads the target window's own content (our overlay can't confuse it).</summary>
+    public bool WindowCaptureActive { get { var w = Volatile.Read(ref _wcap); return w != null && !w.Closed && w.FrameId > 0; } }
+
+    /// <summary>Scan thread: keep a window capture on <paramref name="hwnd"/> (zero = screen target: none).</summary>
+    void SyncWindowCapture(IntPtr hwnd)
+    {
+        var cur = _wcap;
+        if (cur != null && cur.Hwnd == hwnd && !cur.Closed) return;
+        if (cur != null) { Volatile.Write(ref _wcap, null); cur.Dispose(); }
+        if (hwnd == IntPtr.Zero || Environment.TickCount64 < _wcapRetryAt) return;
+        var wc = WindowCapture.TryCreate(hwnd);
+        if (wc == null) { _wcapRetryAt = Environment.TickCount64 + 10000; PromptLog.Write("Window capture unavailable; using screen capture"); return; }
+        Volatile.Write(ref _wcap, wc);
+    }
+
+    /// <summary>Teach flow: a full-resolution image of the target (the window's own content when window capture runs).</summary>
+    public Drw.Bitmap CaptureTarget(Drw.Rectangle r)
+    {
+        var wc = Volatile.Read(ref _wcap);
+        if (wc != null && !wc.Closed)
+        {
+            try { var b = wc.SnapshotBitmap(); if (b != null) return b; } catch (Exception ex) { PromptLog.Write("Window snapshot failed", ex); }
+        }
+        return CaptureOnce(r);
     }
 
     /// <summary>Single full-resolution screen grab (GDI), used by the teach flow. Caller disposes.</summary>
@@ -480,8 +553,9 @@ public sealed class PromptDetector : IDisposable
                 long now = Environment.TickCount64;
                 if (now >= _nextResolve || _target.IsEmpty)
                 {
-                    TryResolveTarget(out var tgt, out var desc);
+                    TryResolveTarget(out var tgt, out var desc, out var hwnd);
                     lock (_sync) { _target = tgt; _targetDesc = desc; }
+                    SyncWindowCapture(tgt.Width >= 64 ? hwnd : IntPtr.Zero);
                     _nextResolve = now + 1000; // re-resolve ~1/s, not per frame
                 }
                 if (_target.Width < 64 || _target.Height < 64)
@@ -539,6 +613,7 @@ public sealed class PromptDetector : IDisposable
             _publish(new PromptSnapshot(Drw.Rectangle.Empty, Array.Empty<PromptHit>(), ""));
         }
         if (_bmp != null) DisposeBuffers(); // free capture memory while idle
+        if (_wcap != null) { var w = _wcap; Volatile.Write(ref _wcap, null); w.Dispose(); }
     }
 
     void DisposeBuffers()
@@ -636,15 +711,25 @@ public sealed class PromptDetector : IDisposable
         }
         if (_tplHeight != h) lock (_sync) BuildScaledTemplates(h);
 
-        // Screen-DC copy (no CAPTUREBLT: our own layered overlay is not captured; hardware video is).
-        _gfx.CopyFromScreen(r.X, r.Y, 0, 0, new Drw.Size(w, h), Drw.CopyPixelOperation.SourceCopy);
-        var data = _bmp.LockBits(new Drw.Rectangle(0, 0, w, h), Drw.Imaging.ImageLockMode.ReadOnly, Drw.Imaging.PixelFormat.Format32bppRgb);
-        try
+        var wc = Volatile.Read(ref _wcap);
+        if (wc != null && !wc.Closed && wc.FrameId > 0)
         {
-            using var src = Cv.Mat.FromPixelData(h, w, Cv.MatType.CV_8UC4, data.Scan0, data.Stride);
-            Cv.Cv2.CvtColor(src, _gray, Cv.ColorConversionCodes.BGRA2GRAY);
+            // The target window's own content (other windows and our overlay on top are not in it)
+            if (!wc.Grab(new Drw.Rectangle(0, 0, w, h), _gray, -1, 0, out _, out _)) return;
+            if (_gray.Width != w || _gray.Height != h) return; // window being resized: the next scan catches up
         }
-        finally { _bmp.UnlockBits(data); }
+        else
+        {
+            // Screen-DC copy (no CAPTUREBLT: our own layered overlay is not captured; hardware video is).
+            _gfx.CopyFromScreen(r.X, r.Y, 0, 0, new Drw.Size(w, h), Drw.CopyPixelOperation.SourceCopy);
+            var data = _bmp.LockBits(new Drw.Rectangle(0, 0, w, h), Drw.Imaging.ImageLockMode.ReadOnly, Drw.Imaging.PixelFormat.Format32bppRgb);
+            try
+            {
+                using var src = Cv.Mat.FromPixelData(h, w, Cv.MatType.CV_8UC4, data.Scan0, data.Stride);
+                Cv.Cv2.CvtColor(src, _gray, Cv.ColorConversionCodes.BGRA2GRAY);
+            }
+            finally { _bmp.UnlockBits(data); }
+        }
         Cv.Cv2.Resize(_gray, _small, new Cv.Size(), ScanScale, ScanScale, Cv.InterpolationFlags.Area);
         long c1 = Stopwatch.GetTimestamp();
 
@@ -758,7 +843,8 @@ public sealed class PromptDetector : IDisposable
     readonly Cv.Mat _trkGray = new(), _trkSmall = new(), _trkRes = new();
 
     const int MaxUnionArea = 640 * 640; // GDI: grab one area covering all labels when they're this close together
-    const int DupMinPeriodMs = 3;       // DXGI: each grab waits for the next desktop frame; never loop faster than this
+    const int DupMinPeriodMs = 3;       // DXGI / window capture: each grab waits for the next frame; never loop faster than this
+    long _wcSeen = -1;                  // follow thread: last window-capture frame used
     readonly List<(Track Tr, Drw.Rectangle Roi)> _trkRois = new();
 
     /// <summary>
@@ -782,7 +868,7 @@ public sealed class PromptDetector : IDisposable
             else if (Environment.TickCount64 - idleSince > 3000 && (_dup != null || _trkBmp != null)) FreeFollowCapture();
 
             double spent = (sw.ElapsedTicks - t0) * 1000.0 / Stopwatch.Frequency;
-            int period = !active ? 30 : _dup != null ? DupMinPeriodMs : TrackIntervalMs;
+            int period = !active ? 30 : (_dup != null || WindowCaptureActive) ? DupMinPeriodMs : TrackIntervalMs;
             int ms = (int)Math.Ceiling(period - spent);
             if (ms <= 0) continue;
             if (timer != null) timer.Wait(ms, _stopEvt.WaitHandle); else _stopEvt.Wait(ms);
@@ -825,6 +911,18 @@ public sealed class PromptDetector : IDisposable
             }
         }
         if (_trkRois.Count == 0) return true;
+
+        var wc = Volatile.Read(ref _wcap);
+        if (wc != null && !wc.Closed && wc.FrameId > 0)
+        {
+            // Window capture: read the area around all labels as soon as the window has a new frame.
+            if (_dup != null) FreeFollowCapture();
+            if (!wc.Grab(union, _trkGray, _wcSeen, 25, out long id, out long wstamp)) return true;
+            _wcSeen = id;
+            if (_trkGray.Width != union.Width || _trkGray.Height != union.Height) return true;
+            lock (_sync) FollowAll(r, union, thrKeep, wstamp);
+            return true;
+        }
 
         var dup = DupFor(r);
         if (dup != null)
@@ -1348,6 +1446,8 @@ public sealed class PromptDetector : IDisposable
         _stopEvt.Set();
         try { _thread.Join(1500); } catch { }
         try { _followThread?.Join(1000); } catch { }
+        try { _wcap?.Dispose(); } catch { }
+        _wcap = null;
         DisposeBuffers();
         DisposeTemplates(scaledOnly: false);
         _gray.Dispose(); _small.Dispose(); _bin.Dispose(); _res.Dispose(); _kernel.Dispose(); _kernel3.Dispose(); _binOpen.Dispose();
@@ -1422,7 +1522,22 @@ public sealed class PromptOverlayWindow : Window
             // the next scan misses it, the badge is removed, the icon reappears... = flicker loop.
             if (!OvNative.SetWindowDisplayAffinity(h, OvNative.WDA_EXCLUDEFROMCAPTURE))
                 PromptLog.Write("SetWindowDisplayAffinity(EXCLUDEFROMCAPTURE) failed; overlay may be captured by the detector", null);
+            _captureVisible = false;
         };
+    }
+
+    bool _captureVisible;
+
+    /// <summary>
+    /// Show the overlay to screen captures (Discord / OBS screen share, recordings) or hide it from them. Only safe
+    /// while the detector reads the game window's own content: a screen grab would see our labels covering icons.
+    /// </summary>
+    public void SetCaptureVisible(bool visible)
+    {
+        if (visible == _captureVisible) return;
+        var h = new WindowInteropHelper(this).Handle;
+        if (h == IntPtr.Zero) return;
+        if (OvNative.SetWindowDisplayAffinity(h, visible ? OvNative.WDA_NONE : OvNative.WDA_EXCLUDEFROMCAPTURE)) _captureVisible = visible;
     }
 
     /// <summary>Thread-safe; coalesces so at most one dispatcher call is pending.</summary>

@@ -24,7 +24,10 @@ public partial class MainWindow
     string _ovNote = "";
     long _ovNoteUntil;
 
-    sealed record OvProc(string Exe, string Text) { public override string ToString() => Text; }
+    sealed record OvProc(string Exe, string Hint, string Text) { public override string ToString() => Text; }
+
+    /// <summary>What to remember about the chosen window's title: "xbox" for cloud gaming tabs, else nothing (largest window).</summary>
+    static string TitleHint(string title) => title.Contains("xbox", StringComparison.OrdinalIgnoreCase) ? "xbox" : "";
 
     void InitPromptOverlay()
     {
@@ -74,7 +77,7 @@ public partial class MainWindow
                 return;
             }
             _engine.Unlock(); // free the mouse so the user can drag a rectangle
-            var frame = PromptDetector.CaptureOnce(rect);
+            var frame = _ovDetector.CaptureTarget(rect);
             var win = new PromptTeachWindow(frame, rect, _engine.ControllerType, (target, crop) =>
             {
                 _ovStore.Add(crop, target, frame.Height);
@@ -135,26 +138,28 @@ public partial class MainWindow
         });
 
         // Target
-        c.Children.Add(new TextBlock { Text = "Show overlay on:", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 4, 0, 4) });
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-        var combo = new ComboBox { Width = 380 };
-        var refresh = new Button { Content = "↻", Padding = new Thickness(9, 2, 9, 2), Margin = new Thickness(6, 0, 0, 0), ToolTip = "Refresh the list of running windows" };
+        c.Children.Add(new TextBlock { Text = "Game window (where the stream plays):", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 4, 0, 4) });
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        var combo = new ComboBox { Width = 420 };
+        var refresh = new Button { Content = "↻", Padding = new Thickness(9, 2, 9, 2), Margin = new Thickness(6, 0, 0, 0), ToolTip = "Refresh the list of open windows" };
         bool filling = false;
         void Fill()
         {
             filling = true;
-            var items = new List<OvProc> { new("", "Screen the mouse is locked to") };
+            var items = new List<OvProc> { new("", "", "Screen the mouse is locked to") };
             try
             {
-                foreach (var (exe, title) in WinInfo.ListTitled().OrderBy(x => x.Exe, StringComparer.OrdinalIgnoreCase))
-                    items.Add(new OvProc(exe, $"{exe} — {(title.Length > 48 ? title[..48] + "…" : title)}"));
+                // one entry per window, so the browser window playing play.xbox.com can be picked
+                foreach (var (exe, title) in WinInfo.ListWindows().OrderBy(x => x.Exe, StringComparer.OrdinalIgnoreCase))
+                    items.Add(new OvProc(exe, TitleHint(title), $"{exe} — {(title.Length > 56 ? title[..56] + "…" : title)}"));
             }
             catch (Exception ex) { PromptLog.Write("Window list failed", ex); }
-            string saved = AppSettings.Instance.OverlayTargetProcess ?? "";
-            if (saved != "" && !items.Any(i => string.Equals(i.Exe, saved, StringComparison.OrdinalIgnoreCase)))
-                items.Add(new OvProc(saved, saved));
+            var st = AppSettings.Instance;
+            string saved = st.OverlayTargetProcess ?? "", savedHint = st.OverlayTargetTitle ?? "";
+            int idx = items.FindIndex(i => string.Equals(i.Exe, saved, StringComparison.OrdinalIgnoreCase) && string.Equals(i.Hint, savedHint, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0) idx = items.FindIndex(i => string.Equals(i.Exe, saved, StringComparison.OrdinalIgnoreCase));
+            if (idx < 0 && saved != "") { items.Add(new OvProc(saved, savedHint, savedHint == "" ? saved : $"{saved} — window with \"{savedHint}\" in its title")); idx = items.Count - 1; }
             combo.ItemsSource = items;
-            int idx = items.FindIndex(i => string.Equals(i.Exe, saved, StringComparison.OrdinalIgnoreCase));
             combo.SelectedIndex = Math.Max(0, idx);
             filling = false;
         }
@@ -162,13 +167,26 @@ public partial class MainWindow
         {
             if (filling || combo.SelectedItem is not OvProc p) return;
             AppSettings.Instance.OverlayTargetProcess = p.Exe;
+            AppSettings.Instance.OverlayTargetTitle = p.Hint;
             AppSettings.Instance.Save();
+            UpdateCaptureVisibility();
         };
         refresh.Click += (_, _) => Fill();
         Fill();
         row.Children.Add(combo);
         row.Children.Add(refresh);
         c.Children.Add(row);
+        c.Children.Add(new TextBlock
+        {
+            Text = "Playing in a browser (play.xbox.com)? Pick that browser window. The overlay then reads only that window, so other windows on top don't matter.",
+            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6)
+        });
+        addCheck(c, "Show overlay in screen shares & recordings (Discord, OBS)", s.OverlayShowInCapture, v => { s.OverlayShowInCapture = v; s.Save(); UpdateCaptureVisibility(); });
+        c.Children.Add(new TextBlock
+        {
+            Text = "Needs a game window picked above (not \"Screen the mouse is locked to\"). In Discord, share your Screen, not the browser window.",
+            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8)
+        });
 
         // Teach
         _ovTeachBtn = new Button { Content = "Teach icon (3 s countdown)", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(14, 6, 14, 6) };
@@ -242,8 +260,16 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>The overlay may be visible to screen captures only while the detector reads the game window itself.</summary>
+    void UpdateCaptureVisibility()
+    {
+        try { _ovWindow?.SetCaptureVisible(AppSettings.Instance.OverlayShowInCapture && _ovDetector != null && _ovDetector.WindowCaptureActive); }
+        catch (Exception ex) { PromptLog.Write("Capture visibility change failed", ex); }
+    }
+
     void UpdateOverlayStatus()
     {
+        UpdateCaptureVisibility();
         if (_ovStatus == null || _ovDetector == null) return;
         try
         {
