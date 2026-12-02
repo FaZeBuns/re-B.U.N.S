@@ -641,6 +641,7 @@ public sealed class Engine : IDisposable
         var sw = Stopwatch.StartNew();
         double last = 0, vx = 0, vy = 0;
         double hx = 0, hy = 0; bool holding = false; // stick-hold position (unit circle)
+        double fcx = 0, fcy = 0;                      // flick carry: turn owed beyond full stick (stick-units x ms)
         long nextProcCheck = 0;
         try
         {
@@ -762,7 +763,7 @@ public sealed class Engine : IDisposable
                     // Stick hold: the mouse moves the stick like a thumb and it STAYS there (no spring back to centre).
                     // Hold down -> stays fully down (hotwiring); move in circles -> the stick rotates along its edge
                     // (key cloner). Released -> back to centre and normal mouse look.
-                    if (!holding) { holding = true; hx = hy = 0; vx = vy = 0; }
+                    if (!holding) { holding = true; hx = hy = 0; vx = vy = 0; fcx = fcy = 0; }
                     double gy = ms.InvertY ? dy : -dy;
                     hx += dx / StickHoldCounts; hy += gy / StickHoldCounts;
                     Circle(ref hx, ref hy);
@@ -791,12 +792,41 @@ public sealed class Engine : IDisposable
                     double ix = vx * ms.SensitivityX / 60.0, iy = -vy * ms.SensitivityY / 60.0;
                     if (ms.InvertY) iy = -iy;
                     double mag = Math.Sqrt(ix * ix + iy * iy);
-                    if (mag > 0.003)
+                    // Turn intent u along (dx, dy): may exceed full stick (1) on fast flicks.
+                    double u = mag > 0.003 ? Math.Pow(mag, Math.Max(0.1, ms.Curve)) : 0;
+                    double ux = mag > 0.003 ? ix / mag * u : 0, uy = mag > 0.003 ? iy / mag * u : 0;
+                    double carryMax = Math.Clamp(ms.FlickCarryMs, 0, 1000);
+                    if (carryMax <= 0) { fcx = fcy = 0; }
+                    else
                     {
-                        double c = Math.Min(1, Math.Pow(Math.Min(mag, 1), Math.Max(0.1, ms.Curve)));
+                        // Flick carry: the part of a flick beyond full stick is owed and paid out while the request is below
+                        // full, so a fast flick still turns as far as the mouse moved (the game caps turn speed at full stick).
+                        double fc = Math.Sqrt(fcx * fcx + fcy * fcy);
+                        if (fc > 0 && u > 0.05 && (ux * fcx + uy * fcy) / (u * fc) < -0.3) { fcx = fcy = 0; fc = 0; } // reversed: cancel
+                        if (u > 1)
+                        {
+                            fcx += (ux - ux / u) * dt; fcy += (uy - uy / u) * dt;
+                            ux /= u; uy /= u; u = 1;
+                            fc = Math.Sqrt(fcx * fcx + fcy * fcy);
+                            if (fc > carryMax) { fcx *= carryMax / fc; fcy *= carryMax / fc; }
+                        }
+                        else if (fc > 0)
+                        {
+                            double take = Math.Min(1 - u, fc / Math.Max(dt, 0.25)); // stick units this tick
+                            double px = fcx / fc * take, py = fcy / fc * take;
+                            ux += px; uy += py;
+                            fcx -= px * dt; fcy -= py * dt;
+                            if (fcx * fcx + fcy * fcy < 1e-6) fcx = fcy = 0;
+                            u = Math.Sqrt(ux * ux + uy * uy);
+                            if (u > 1) { ux /= u; uy /= u; u = 1; }
+                        }
+                    }
+                    if (u > 0.003)
+                    {
+                        double c = Math.Min(1, u);
                         double ad = Math.Clamp(ms.AntiDeadzone, 0, 95) / 100.0;
                         double outMag = Math.Min(1, ad + (1 - ad) * c);
-                        double ox = ix / mag * outMag, oy = iy / mag * outMag;
+                        double ox = ux / u * outMag, oy = uy / u * outMag;
                         if (ms.Stick == MouseStick.Right)
                         {
                             rx = Math.Clamp(rx + ox, -1, 1);
@@ -809,7 +839,7 @@ public sealed class Engine : IDisposable
                         }
                     }
                 }
-                else { vx = vy = 0; }
+                else { vx = vy = 0; fcx = fcy = 0; }
 
                 // Weapon wheel slot pick: wheel button held for WeaponWheelHoldMs; the look stick (the one the mouse drives)
                 // pointed at the slot from shortly after the press until just after the button is released.
