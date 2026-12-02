@@ -176,6 +176,13 @@ public sealed class Engine : IDisposable
     // Cached hotkey VK codes (0 = disabled)
     volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkLock, _hkStop, _hkTeach, _hkHold;
     volatile bool _stickHold; // stick-hold key is down: the mouse places the stick and it stays there
+
+    // ---- Weapon wheel number keys: 1-8 = Loadout slot (hold the wheel button, push the stick toward the slot, release) ----
+    volatile int _wheelSlot = -1;   // slot being selected (0-7), -1 = none
+    long _wheelStart;               // TickCount64 when its key was pressed
+    /// <summary>Loadout wheel slot directions (degrees clockwise from up), measured on the game's wheel: 1 = top, clockwise.</summary>
+    static readonly double[] WheelSlotDeg = { 0, 56, 90, 126, 180, 234, 270, 304 };
+    const int WheelStickDelayMs = 120, WheelStickAfterMs = 150;
     volatile bool _hkLockWin, _hkLockTilde, _hkStopCtrlAlt;
 
     static int HotkeyCode(string name)
@@ -458,6 +465,18 @@ public sealed class Engine : IDisposable
                 if (first) { try { TeachRequested?.Invoke(); } catch { } }
                 return (IntPtr)1;
             }
+        }
+
+        // Weapon wheel: top-row 1-8 pick a Loadout slot (takes priority over bindings on those keys)
+        if (code is >= 0x31 and <= 0x38 && (Active || _swallowedDown[code]) && AppSettings.Instance.WeaponWheelKeys)
+        {
+            if (isDown)
+            {
+                if (!_swallowedDown[code] && Active) { Volatile.Write(ref _wheelStart, Environment.TickCount64); _wheelSlot = code - 0x31; }
+                _swallowedDown[code] = true;
+            }
+            else _swallowedDown[code] = false;
+            return (IntPtr)1;
         }
 
         // Stick hold (keyboard key variant)
@@ -791,6 +810,27 @@ public sealed class Engine : IDisposable
                     }
                 }
                 else { vx = vy = 0; }
+
+                // Weapon wheel slot pick: wheel button held for WeaponWheelHoldMs; the look stick (the one the mouse drives)
+                // pointed at the slot from shortly after the press until just after the button is released.
+                int ws = _wheelSlot;
+                if (ws >= 0)
+                {
+                    long el = tick - Volatile.Read(ref _wheelStart);
+                    int hold = Math.Clamp(AppSettings.Instance.WeaponWheelHoldMs, 300, 2000);
+                    if (!active || el >= hold + WheelStickAfterMs) Interlocked.CompareExchange(ref _wheelSlot, -1, ws);
+                    else
+                    {
+                        var wheelBtn = p.LayoutId == GtaLayoutId.LeftHanded ? PadTarget.RB : PadTarget.LB;
+                        if (el < hold) btnMask |= 1u << (int)wheelBtn;
+                        if (el >= WheelStickDelayMs)
+                        {
+                            double a = WheelSlotDeg[ws] * Math.PI / 180;
+                            if (p.Mouse.Stick == MouseStick.Left) { lx = Math.Sin(a); ly = Math.Cos(a); }
+                            else { rx = Math.Sin(a); ry = Math.Cos(a); }
+                        }
+                    }
+                }
 
                 Submit(btnMask, lt, rt, lx, ly, rx, ry);
             }

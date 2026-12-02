@@ -215,12 +215,13 @@ public partial class MainWindow : Window
         if (Is(s.HotkeyAiming)) return "Aiming";
         if (Is(s.HotkeyTeach)) return "Teach overlay icon";
         if (Is(s.HotkeyStickHold)) return "Stick hold";
+        if (s.WeaponWheelKeys && input is "D1" or "D2" or "D3" or "D4" or "D5" or "D6" or "D7" or "D8") return "Weapon wheel slot";
         return null;
     }
 
     static string HotkeyBadge(string role) => role switch
     {
-        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Stop" => "STOP", "Teach overlay icon" => "TEACH", "Stick hold" => "HOLD", _ => "KEY"
+        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Stop" => "STOP", "Teach overlay icon" => "TEACH", "Stick hold" => "HOLD", "Weapon wheel slot" => "SLOT", _ => "KEY"
     };
 
     static string LockButtonText()
@@ -1695,7 +1696,15 @@ public partial class MainWindow : Window
         stopChk.Click += (_, _) => { s.StopRequiresCtrlAlt = stopChk.IsChecked == true; HkApply(); };
         var reset = new Button { Content = "Reset hotkeys to defaults", FontSize = 11, Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(0, 0, 14, 0) };
         reset.Click += (_, _) => { _engine.Capture = null; _hkMsg = ""; s.ResetHotkeys(); HkApply(); };
+        var wheelChk = new CheckBox
+        {
+            Content = "1–8 = weapon wheel slots", IsChecked = s.WeaponWheelKeys, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0),
+            ToolTip = "Number keys 1-8 pick a Loadout wheel slot: 1 = top, then clockwise (top-right, right, bottom-right, bottom, bottom-left, left, top-left).\n" +
+                      "The wheel button (LB, or RB in the Left-Handed layout) is held while the look stick points at the slot, then released."
+        };
+        wheelChk.Click += (_, _) => { s.WeaponWheelKeys = wheelChk.IsChecked == true; HkApply(); };
         bottom.Children.Add(stopChk);
+        bottom.Children.Add(wheelChk);
         bottom.Children.Add(reset);
         bottom.Children.Add(new TextBlock { Text = "Ctrl + Alt + Delete always stops the pad.", FontSize = 11, Foreground = (Brush)FindResource("Dim"), VerticalAlignment = VerticalAlignment.Center });
         root.Children.Add(bottom);

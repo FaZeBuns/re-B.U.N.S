@@ -45,6 +45,8 @@ public class AppSettings
     public string OverlayTargetTitle { get; set; } = "";   // prefer the window of that app whose title contains this (e.g. "xbox")
     public bool OverlayShowInCapture { get; set; } = false; // let Discord / OBS see the overlay (needs an app window target)
     public bool AutoScenarioFromHud { get; set; } = false;  // switch On Foot <-> Vehicles from the minimap (HudScenario)
+    public bool WeaponWheelKeys { get; set; } = false;      // number keys 1-8 pick a Loadout wheel slot
+    public int WeaponWheelHoldMs { get; set; } = 700;       // how long the wheel button is held (opens the Loadout)
     public int BundledIconsVersion { get; set; } // last built-in prompt-icon set installed (PromptIconStore.BundledVersion)
     public double OverlayMatchScore { get; set; } = 0.70; // masked full-res score needed to show a label (was OverlayThreshold 0.82, unmasked half-res)
     public double OverlayBrightThreshold { get; set; } = 200; // gray level (0-255) a prompt glyph must exceed to be a candidate
