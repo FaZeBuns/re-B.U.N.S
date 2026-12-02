@@ -214,12 +214,13 @@ public partial class MainWindow : Window
         if (Is(s.HotkeyMelee)) return "Melee";
         if (Is(s.HotkeyAiming)) return "Aiming";
         if (Is(s.HotkeyTeach)) return "Teach overlay icon";
+        if (Is(s.HotkeyStickHold)) return "Stick hold";
         return null;
     }
 
     static string HotkeyBadge(string role) => role switch
     {
-        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Stop" => "STOP", "Teach overlay icon" => "TEACH", _ => "KEY"
+        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Stop" => "STOP", "Teach overlay icon" => "TEACH", "Stick hold" => "HOLD", _ => "KEY"
     };
 
     static string LockButtonText()
@@ -1225,7 +1226,7 @@ public partial class MainWindow : Window
 
             var cbTarget = new ComboBox
             {
-                ItemsSource = Enum.GetValues<PadTarget>(),
+                ItemsSource = PadTargets.Bindable,
                 SelectedItem = b.Target,
                 Width = 165,
                 HorizontalAlignment = HorizontalAlignment.Left
@@ -1497,7 +1498,7 @@ public partial class MainWindow : Window
         });
         Grid.Columns.Add(new DataGridComboBoxColumn
         {
-            Header = "Controller Button", Width = 145, ItemsSource = Enum.GetValues<PadTarget>(),
+            Header = "Controller Button", Width = 145, ItemsSource = PadTargets.Bindable,
             SelectedItemBinding = new WBinding("Target") { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged }
         });
         Grid.Columns.Add(new DataGridComboBoxColumn
@@ -1625,7 +1626,7 @@ public partial class MainWindow : Window
         root.Children.Add(wrap);
 
         var clashes = new List<string>();
-        void AddItem(string label, bool isStop, bool isLock, Func<string> get, Action<string> set)
+        void AddItem(string label, bool isStop, bool isLock, Func<string> get, Action<string> set, bool allowMouse = false, string tip = null)
         {
             var k = get();
             var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 14, 4) };
@@ -1634,15 +1635,16 @@ public partial class MainWindow : Window
                 : !IsKeySet(k) ? "None"
                 : (isStop && s.StopRequiresCtrlAlt ? "Ctrl + Alt + " : "") + HkName(k);
             var keyBtn = new Button { Content = text, MinWidth = 64, FontSize = 11, Padding = new Thickness(6, 1, 6, 1), Margin = new Thickness(0, 0, 3, 0) };
+            if (tip != null) { item.ToolTip = tip; }
             var clr = new Button { Content = "✕", FontSize = 10.5, Padding = new Thickness(5, 1, 5, 1), ToolTip = "Clear (disable this hotkey)" };
             keyBtn.Click += (_, _) =>
             {
-                keyBtn.Content = "Press a key… (Esc = cancel)";
+                keyBtn.Content = allowMouse ? "Press a key or mouse button… (Esc = cancel)" : "Press a key… (Esc = cancel)";
                 _engine.Capture = name => Dispatcher.BeginInvoke(() =>
                 {
                     if (name == "Escape") { _hkMsg = ""; BuildHotkeysPanel(); return; }
                     int code = InputNames.ToCode(name);
-                    if (code <= 6 || code >= 0x1000)
+                    if (allowMouse ? (code <= 3 || code >= 0x1000) : (code <= 6 || code >= 0x1000))
                     {
                         _hkMsg = "Mouse buttons and wheel can't be used as hotkeys — pick a keyboard key.";
                         BuildHotkeysPanel();
@@ -1678,6 +1680,9 @@ public partial class MainWindow : Window
         AddItem("Lock / Unlock", false, true, () => s.HotkeyLock, v => s.HotkeyLock = v);
         AddItem("Stop", true, false, () => s.HotkeyStop, v => s.HotkeyStop = v);
         AddItem("Teach overlay icon", false, false, () => s.HotkeyTeach, v => s.HotkeyTeach = v);
+        AddItem("Stick hold", false, false, () => s.HotkeyStickHold, v => s.HotkeyStickHold = v, allowMouse: true,
+            tip: "While held, the mouse moves the stick like your thumb and it stays there instead of springing back to centre.\n" +
+                 "Hotwiring: hold it and move the mouse down. Key cloner: hold it and move the mouse in circles.");
 
         string warn = _hkMsg;
         if (string.IsNullOrEmpty(warn) && clashes.Count > 0)

@@ -12,9 +12,9 @@
     <AssemblyName>re-BUNS</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>ReBuns</RootNamespace>
-    <Version>1.6.7.9</Version>
-    <AssemblyVersion>1.6.7.9</AssemblyVersion>
-    <FileVersion>1.6.7.9</FileVersion>
+    <Version>1.6.8.0</Version>
+    <AssemblyVersion>1.6.8.0</AssemblyVersion>
+    <FileVersion>1.6.8.0</FileVersion>
     <Product>re-B.U.N.S</Product>
     <Company>FaZeBuns</Company>
     <Description>re-B.U.N.S — Native Windows Keyboard &amp; Mouse to Xbox Controller Remapper for GTA 6</Description>
@@ -23,6 +23,8 @@
   <ItemGroup>
     <PackageReference Include="OpenCvSharp4" Version="4.10.0.20241108" />
     <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.10.0.20241108" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" />
+    <PackageReference Include="Vortice.DXGI" Version="3.6.2" />
     <Resource Include="re-B.U.N.S.ico" />
     <Resource Include="Logo.png" />
     <EmbeddedResource Include="intro.mp3" LogicalName="intro.mp3" />

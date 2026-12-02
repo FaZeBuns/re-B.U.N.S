@@ -67,6 +67,35 @@ static class OvNative
         SetWindowPos(hwnd, HWND_TOPMOST, r.X, r.Y, r.Width, r.Height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
+/// <summary>
+/// High-resolution waitable timer (Windows 10 1803+): sleeps accurate to ~0.5 ms instead of rounding up to the
+/// default 15.6 ms timer tick like a plain Wait(ms).
+/// </summary>
+sealed class HiResTimer : WaitHandle
+{
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateWaitableTimerExW(IntPtr attrs, string name, uint flags, uint access);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetWaitableTimer(IntPtr h, ref long due, int period, IntPtr completion, IntPtr arg, bool resume);
+    const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x2, TIMER_ALL_ACCESS = 0x1F0003;
+
+    HiResTimer(IntPtr h) { SafeWaitHandle = new Microsoft.Win32.SafeHandles.SafeWaitHandle(h, ownsHandle: true); }
+
+    public static HiResTimer TryCreate()
+    {
+        var h = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        return h == IntPtr.Zero ? null : new HiResTimer(h);
+    }
+
+    /// <summary>Sleeps <paramref name="ms"/> milliseconds, or until <paramref name="cancel"/> is set.</summary>
+    public void Wait(int ms, WaitHandle cancel)
+    {
+        long due = -(long)ms * 10000; // relative, 100 ns units
+        if (!SetWaitableTimer(SafeWaitHandle.DangerousGetHandle(), ref due, 0, IntPtr.Zero, IntPtr.Zero, false)) { cancel.WaitOne(ms); return; }
+        WaitAny(new[] { this, cancel });
+    }
+}
+
 /// <summary>Top-level window enumeration helpers (physical-pixel rects via DWM extended frame bounds).</summary>
 static class WinInfo
 {
@@ -187,7 +216,7 @@ public sealed class PromptIconStore
     }
 
     /// <summary>Bump when the icons in re-B.U.N.S/PromptIcons change so existing installs get the new set.</summary>
-    public const int BundledVersion = 2; // 2: L3/R3 re-cut with their arrow
+    public const int BundledVersion = 3; // 2: L3/R3 re-cut with their arrow; 3: right stick down (hotwiring) + rotate (key cloner)
     const int BundledTeachHeight = 2160; // the built-in icons were cut from a 3840x2160 capture
 
     /// <summary>
@@ -516,8 +545,6 @@ public sealed class PromptDetector : IDisposable
     {
         _gfx?.Dispose(); _gfx = null;
         _bmp?.Dispose(); _bmp = null;
-        _trkGfx?.Dispose(); _trkGfx = null;
-        _trkBmp?.Dispose(); _trkBmp = null;
         DisposeTemplates(scaledOnly: true);
         _tplHeight = -1;
     }
@@ -710,79 +737,159 @@ public sealed class PromptDetector : IDisposable
     }
 
     // ---- Fast tracking: between full scans, re-find each shown icon in a small window around it ----
+    // All follow-capture state below is owned by the follow thread only (never touched by the scan thread).
     Drw.Bitmap _trkBmp;
     Drw.Graphics _trkGfx;
+    DesktopDup _dup;                 // DXGI desktop duplication of the target's monitor (null = GDI fallback)
+    Drw.Rectangle _dupFor;           // monitor bounds _dup was made for
+    long _dupRetryAt;                // TickCount64: don't retry a failed DXGI setup before this
     readonly Cv.Mat _trkGray = new(), _trkSmall = new(), _trkRes = new();
 
-    const int MaxUnionArea = 640 * 640; // grab one area covering all labels when they're this close together
+    const int MaxUnionArea = 640 * 640; // GDI: grab one area covering all labels when they're this close together
+    const int DupMinPeriodMs = 3;       // DXGI: each grab waits for the next desktop frame; never loop faster than this
     readonly List<(Track Tr, Drw.Rectangle Roi)> _trkRois = new();
 
-    /// <summary>Follow thread: ~60x/s while labels are shown, independent of full scans.</summary>
+    /// <summary>
+    /// Follow thread, independent of full scans. With DXGI desktop duplication each step waits for the next
+    /// composed desktop frame, so labels are re-found on every new frame of the stream (~0.2 ms to read the
+    /// area instead of a 7-13 ms GDI grab). Fallback: GDI grabs ~60x/s paced by a high-resolution timer.
+    /// </summary>
     void FollowLoop()
     {
         var sw = Stopwatch.StartNew();
+        using var timer = HiResTimer.TryCreate(); // plain waits round up to the 15.6 ms Windows timer tick
+        long idleSince = 0;
         while (!_stop)
         {
             long t0 = sw.ElapsedTicks;
-            try
-            {
-                lock (_sync)
-                {
-                    if (State == OverlayState.Scanning && _tracks.Count > 0) TrackOnce(Environment.TickCount64);
-                }
-            }
+            bool active = false;
+            try { active = FollowStep(); }
             catch (Exception ex) { PromptLog.Write("Follow step failed", ex); }
+            if (active) idleSince = 0;
+            else if (idleSince == 0) idleSince = Environment.TickCount64;
+            else if (Environment.TickCount64 - idleSince > 3000 && (_dup != null || _trkBmp != null)) FreeFollowCapture();
+
             double spent = (sw.ElapsedTicks - t0) * 1000.0 / Stopwatch.Frequency;
-            bool any; lock (_sync) any = _tracks.Count > 0;
-            _stopEvt.Wait(any ? (int)Math.Max(1, TrackIntervalMs - spent) : 30);
+            int period = !active ? 30 : _dup != null ? DupMinPeriodMs : TrackIntervalMs;
+            int ms = (int)Math.Ceiling(period - spent);
+            if (ms <= 0) continue;
+            if (timer != null) timer.Wait(ms, _stopEvt.WaitHandle); else _stopEvt.Wait(ms);
         }
+        FreeFollowCapture();
+    }
+
+    void FreeFollowCapture()
+    {
+        _dup?.Dispose(); _dup = null; _dupFor = Drw.Rectangle.Empty;
+        _trkGfx?.Dispose(); _trkGfx = null;
+        _trkBmp?.Dispose(); _trkBmp = null;
     }
 
     /// <summary>
-    /// Capture only a small area around the shown labels and follow their icons (~0.6 ms CPU per icon).
-    /// A GDI screen grab waits ~5-8 ms for the compositor no matter its size, so nearby labels share ONE grab.
-    /// Called with _sync held.
+    /// One follow step: plan the search windows (lock held briefly), capture WITHOUT the lock (a capture may wait
+    /// for the next desktop frame), then re-find each label's icon (lock held). Returns false when nothing is shown.
     /// </summary>
-    void TrackOnce(long now)
+    bool FollowStep()
     {
-        var r = _target;
-        if (_tracks.Count == 0 || r.IsEmpty) return;
-        double thrKeep = Math.Max(0.3, Math.Clamp(AppSettings.Instance.OverlayMatchScore, 0.3, 0.99) - KeepMargin);
-        var bounds = new Drw.Rectangle(0, 0, r.Width, r.Height);
-
-        // Search window per label: its box grown by one icon size on every side (follows ~60 icon-widths/s).
-        _trkRois.Clear();
-        var union = Drw.Rectangle.Empty;
-        foreach (var tr in _tracks)
+        Drw.Rectangle r, union = Drw.Rectangle.Empty;
+        double thrKeep;
+        lock (_sync)
         {
-            if (_trkRois.Count >= MaxTracked) break;
-            if (tr.S == null || !tr.S.Alive) continue;
-            int pad = Math.Max(tr.Rect.Width, tr.Rect.Height);
-            var roi = Drw.Rectangle.Intersect(Drw.Rectangle.Inflate(tr.Rect, pad, pad), bounds);
-            if (roi.Width < 8 || roi.Height < 8) continue;
-            _trkRois.Add((tr, roi));
-            union = union.IsEmpty ? roi : Drw.Rectangle.Union(union, roi);
+            if (State != OverlayState.Scanning || _tracks.Count == 0 || _target.IsEmpty) return false;
+            r = _target;
+            thrKeep = Math.Max(0.3, Math.Clamp(AppSettings.Instance.OverlayMatchScore, 0.3, 0.99) - KeepMargin);
+            var bounds = new Drw.Rectangle(0, 0, r.Width, r.Height);
+            // Search window per label: its box grown by one icon size on every side.
+            _trkRois.Clear();
+            foreach (var tr in _tracks)
+            {
+                if (_trkRois.Count >= MaxTracked) break;
+                if (tr.S == null || !tr.S.Alive) continue;
+                int pad = Math.Max(tr.Rect.Width, tr.Rect.Height);
+                var roi = Drw.Rectangle.Intersect(Drw.Rectangle.Inflate(tr.Rect, pad, pad), bounds);
+                if (roi.Width < 8 || roi.Height < 8) continue;
+                _trkRois.Add((tr, roi));
+                union = union.IsEmpty ? roi : Drw.Rectangle.Union(union, roi);
+            }
         }
-        if (_trkRois.Count == 0) return;
+        if (_trkRois.Count == 0) return true;
+
+        var dup = DupFor(r);
+        if (dup != null)
+        {
+            // One read of the area around all labels, as soon as the desktop shows a new frame.
+            var area = new Drw.Rectangle(r.X + union.X - dup.Bounds.X, r.Y + union.Y - dup.Bounds.Y, union.Width, union.Height);
+            bool fresh; long stamp;
+            try { fresh = dup.Grab(area, _trkGray, 25, out stamp); }
+            catch (Exception ex)
+            {
+                PromptLog.Write("DXGI grab failed; following with GDI grabs", ex);
+                FreeFollowCapture(); _dupRetryAt = Environment.TickCount64 + 10000;
+                return true;
+            }
+            if (!fresh) return true; // nothing new on screen: labels stay where they are
+            if (_trkGray.Width != union.Width || _trkGray.Height != union.Height) return true; // clipped at the monitor edge
+            lock (_sync) FollowAll(r, union, thrKeep, stamp);
+            return true;
+        }
 
         if ((long)union.Width * union.Height <= MaxUnionArea)
         {
             long stamp = GrabGray(r, union);
-            foreach (var (tr, roi) in _trkRois)
-            {
-                using var sub = new Cv.Mat(_trkGray, new Cv.Rect(roi.X - union.X, roi.Y - union.Y, roi.Width, roi.Height));
-                FollowIcon(tr, roi, sub, thrKeep, now, stamp);
-            }
+            lock (_sync) FollowAll(r, union, thrKeep, stamp);
         }
         else
         {
-            foreach (var (tr, roi) in _trkRois) { long stamp = GrabGray(r, roi); FollowIcon(tr, roi, _trkGray, thrKeep, now, stamp); }
+            foreach (var (tr, roi) in _trkRois)
+            {
+                long stamp = GrabGray(r, roi);
+                lock (_sync) if (_target == r && _tracks.Contains(tr)) FollowIcon(tr, roi, _trkGray, thrKeep, Environment.TickCount64, stamp);
+            }
+            lock (_sync)
+            {
+                long now = Environment.TickCount64;
+                _tracks.RemoveAll(t => now - t.Last > HoldMs);
+                if (_target == r && State == OverlayState.Scanning) PublishIfChanged(r);
+            }
+        }
+        return true;
+    }
+
+    /// <summary>Follows every planned label inside one grabbed area (_trkGray = <paramref name="union"/>). Lock held.</summary>
+    void FollowAll(Drw.Rectangle r, Drw.Rectangle union, double thrKeep, long stamp)
+    {
+        if (_target != r || State != OverlayState.Scanning) return; // target changed while capturing: re-plan next step
+        long now = Environment.TickCount64;
+        foreach (var (tr, roi) in _trkRois)
+        {
+            if (!_tracks.Contains(tr)) continue; // dropped by a full scan meanwhile
+            using var sub = new Cv.Mat(_trkGray, new Cv.Rect(roi.X - union.X, roi.Y - union.Y, roi.Width, roi.Height));
+            FollowIcon(tr, roi, sub, thrKeep, now, stamp);
         }
         _tracks.RemoveAll(t => now - t.Last > HoldMs);
         PublishIfChanged(r);
     }
 
-    /// <summary>Screen-copies <paramref name="area"/> (target-relative) into _trkGray (grayscale, full resolution).</summary>
+    /// <summary>DXGI duplication of the monitor holding the whole target (null = use GDI). Follow thread only.</summary>
+    DesktopDup DupFor(Drw.Rectangle target)
+    {
+        var mon = System.Windows.Forms.Screen.FromRectangle(target).Bounds;
+        if (!mon.Contains(target)) { if (_dup != null) { _dup.Dispose(); _dup = null; _dupFor = Drw.Rectangle.Empty; } return null; }
+        if (_dup != null && _dupFor == mon) return _dup;
+        _dup?.Dispose(); _dup = null; _dupFor = Drw.Rectangle.Empty;
+        if (Environment.TickCount64 < _dupRetryAt) return null;
+        _dup = DesktopDup.TryCreate(mon);
+        if (_dup == null)
+        {
+            _dupRetryAt = Environment.TickCount64 + 10000;
+            PromptLog.Write("DXGI desktop duplication unavailable; following with GDI grabs");
+            return null;
+        }
+        _dupFor = mon;
+        return _dup;
+    }
+
+    /// <summary>GDI screen copy of <paramref name="area"/> (target-relative) into _trkGray (grayscale, full resolution).</summary>
     long GrabGray(Drw.Rectangle target, Drw.Rectangle area)
     {
         if (_trkBmp == null || _trkBmp.Width < area.Width || _trkBmp.Height < area.Height)
@@ -978,9 +1085,11 @@ public sealed class PromptDetector : IDisposable
             if (_rough.Count == 0) continue;
             _rough.Sort((x, y) => y.S.CompareTo(x.S));
 
-            // Stage 2: full resolution, 3 sizes, best 2 templates.
+            // Stage 2: full resolution, 3 sizes, best 2 templates (+ the 3rd when its rough score is a near-tie with
+            // the 2nd: look-alike R / letter discs can otherwise push the right button out of the top 2).
             _per.Clear();
-            for (int i = 0; i < Math.Min(2, _rough.Count); i++) // top 2: same accuracy as 3 in tests, ~40% faster
+            int nFine = Math.Min(_rough.Count, _rough.Count > 2 && _rough[2].S >= _rough[1].S - 0.03 ? 3 : 2);
+            for (int i = 0; i < nFine; i++)
             {
                 var (t, q0, _) = _rough[i];
                 for (int q = q0 - 1; q <= q0 + 1; q++)
@@ -1238,7 +1347,7 @@ public sealed class PromptOverlayWindow : Window
     static double NowMs() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; // same clock as capture stamps
     double _lastFrameMs;
     bool _animating;
-    const double SmoothTauMs = 28;   // time constant of the glide (lower = snappier)
+    const double SmoothTauMs = 18;   // time constant of the glide (lower = snappier); positions now arrive every frame
     const double LeadMs = 35;        // extrapolate along the measured velocity up to this long (hides tracking lag)
     const double SnapDip = 160;      // jumps larger than this snap instead of gliding
     Drw.Rectangle _placedRect;
@@ -1293,7 +1402,29 @@ public sealed class PromptOverlayWindow : Window
         catch (Exception ex) { PromptLog.Write("Overlay render failed", ex); }
     }
 
-    (string Text, bool Unmapped, List<string> Keys) LabelFor(PadTarget t, string scenario)
+    (string Text, bool Unmapped, List<string> Keys, bool Combo) LabelFor(PadTarget t, string scenario)
+    {
+        var (text, unmapped, keys) = BoundKeys(t, scenario);
+        if (!unmapped) return (text, false, keys, false);
+        // A stick direction with no key bound is done with the mouse (stick-hold key + move the mouse that way).
+        string dir = t switch
+        {
+            PadTarget.RStickUp or PadTarget.LStickUp => "Up", PadTarget.RStickDown or PadTarget.LStickDown => "Down",
+            PadTarget.RStickLeft or PadTarget.LStickLeft => "Left", PadTarget.RStickRight or PadTarget.LStickRight => "Right",
+            PadTarget.RStickRotate => "Rotate",
+            _ => null
+        };
+        var stick = _profile()?.Mouse?.Stick ?? MouseStick.None;
+        bool right = t is PadTarget.RStickUp or PadTarget.RStickDown or PadTarget.RStickLeft or PadTarget.RStickRight or PadTarget.RStickRotate;
+        if (dir == null || stick == MouseStick.None || (stick == MouseStick.Right) != right) return (text, true, keys, false);
+        var combo = new List<string>();
+        string hold = AppSettings.Instance.HotkeyStickHold;
+        if (!string.IsNullOrWhiteSpace(hold)) combo.Add(hold);
+        combo.Add("MouseMove" + dir);
+        return (string.Join(" + ", combo), false, combo, true);
+    }
+
+    (string Text, bool Unmapped, List<string> Keys) BoundKeys(PadTarget t, string scenario)
     {
         var all = _profile()?.Bindings?.Where(b => b.Target == t && !string.IsNullOrEmpty(b.Input)).ToList() ?? new List<Binding>();
         static bool IsAll(Binding b) => string.IsNullOrEmpty(b.Scenario) || b.Scenario.Equals("All", StringComparison.OrdinalIgnoreCase);
@@ -1373,10 +1504,10 @@ public sealed class PromptOverlayWindow : Window
         for (int i = 0; i < s.Hits.Length; i++)
         {
             var r = s.Hits[i].Rect;
-            var (_, unmapped, keys) = labels[i];
+            var (_, unmapped, keys, combo) = labels[i];
             double hDip = Math.Max(22, r.Height * 1.05) * k;
             // Keyboard keycaps / mouse icons for the mapped inputs, centred on the controller icon.
-            var badge = KeyIcons.Build(keys, hDip, unmapped, ppd);
+            var badge = KeyIcons.Build(keys, hDip, unmapped, ppd, combo);
             double wDip = badge.Width;
             double cx = s.Hits[i].Cx * k, cy = s.Hits[i].Cy * k;
             Canvas.SetLeft(badge, cx - wDip / 2);

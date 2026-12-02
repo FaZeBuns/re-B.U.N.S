@@ -18,7 +18,8 @@ public sealed class PromptTeachWindow : Window
     static readonly PadTarget[] Buttons =
     {
         PadTarget.A, PadTarget.B, PadTarget.X, PadTarget.Y, PadTarget.LB, PadTarget.RB, PadTarget.LT, PadTarget.RT,
-        PadTarget.LS, PadTarget.RS, PadTarget.Back, PadTarget.Start, PadTarget.DUp, PadTarget.DDown, PadTarget.DLeft, PadTarget.DRight
+        PadTarget.LS, PadTarget.RS, PadTarget.Back, PadTarget.Start, PadTarget.DUp, PadTarget.DDown, PadTarget.DLeft, PadTarget.DRight,
+        PadTarget.RStickDown, PadTarget.RStickRotate
     };
 
     sealed record Choice(PadTarget Target, string Name) { public override string ToString() => Name; }

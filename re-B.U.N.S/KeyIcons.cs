@@ -24,6 +24,7 @@ public static class KeyIcons
     static Brush Frozen(Brush b) { b.Freeze(); return b; }
 
     static bool IsMouse(string input) => input is "Mouse1" or "Mouse2" or "Mouse3" or "Mouse4" or "Mouse5" or "WheelUp" or "WheelDown";
+    static bool IsMouseMove(string input) => input is "MouseMoveUp" or "MouseMoveDown" or "MouseMoveLeft" or "MouseMoveRight" or "MouseMoveRotate";
 
     /// <summary>Short keycap text (the overlay is small).</summary>
     public static string CapText(string input) => input switch
@@ -44,10 +45,11 @@ public static class KeyIcons
     };
 
     /// <summary>
-    /// Icons for up to two inputs side by side ("/" between them), height <paramref name="h"/> DIP.
-    /// Width/Height are set explicitly so the overlay can centre and move it.
+    /// Icons for up to two inputs side by side ("/" between them, or "+" when <paramref name="combo"/>: press together),
+    /// height <paramref name="h"/> DIP. Width/Height are set explicitly so the overlay can centre and move it.
+    /// "MouseMoveUp/Down/Left/Right" draw a mouse with a movement arrow.
     /// </summary>
-    public static FrameworkElement Build(IReadOnlyList<string> inputs, double h, bool unmapped, double pixelsPerDip)
+    public static FrameworkElement Build(IReadOnlyList<string> inputs, double h, bool unmapped, double pixelsPerDip, bool combo = false)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         double width = 0;
@@ -60,7 +62,19 @@ public static class KeyIcons
         {
             for (int i = 0; i < inputs.Count; i++)
             {
-                if (i > 0)
+                if (i > 0 && combo)
+                {
+                    // "+" (press together): white over a dark outline
+                    double pw = h * 0.5, arm = h * 0.17, t1 = Math.Max(3, h * 0.13), t2 = Math.Max(1.5, h * 0.06);
+                    var plus = new Canvas { Width = pw, Height = h };
+                    foreach (var (st, th) in new[] { (CapEdge, t1), ((Brush)Brushes.White, t2) })
+                    {
+                        plus.Children.Add(new Line { X1 = pw / 2 - arm, Y1 = h / 2, X2 = pw / 2 + arm, Y2 = h / 2, Stroke = st, StrokeThickness = th, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+                        plus.Children.Add(new Line { X1 = pw / 2, Y1 = h / 2 - arm, X2 = pw / 2, Y2 = h / 2 + arm, Stroke = st, StrokeThickness = th, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+                    }
+                    row.Children.Add(plus); width += plus.Width;
+                }
+                else if (i > 0)
                 {
                     // "or" slash: white stroke over a dark outline so it reads on any background
                     double sw = h * 0.4;
@@ -69,7 +83,8 @@ public static class KeyIcons
                     sep.Children.Add(new Line { X1 = sw * 0.68, Y1 = h * 0.2, X2 = sw * 0.32, Y2 = h * 0.8, Stroke = Brushes.White, StrokeThickness = Math.Max(1.5, h * 0.06), StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
                     row.Children.Add(sep); width += sep.Width;
                 }
-                var el = IsMouse(inputs[i]) ? MouseIcon(inputs[i], h) : Keycap(CapText(inputs[i]), h, pixelsPerDip, null);
+                var el = IsMouseMove(inputs[i]) ? MouseMoveIcon(inputs[i]["MouseMove".Length..], h)
+                    : IsMouse(inputs[i]) ? MouseIcon(inputs[i], h) : Keycap(CapText(inputs[i]), h, pixelsPerDip, null);
                 row.Children.Add(el); width += el.Width;
             }
         }
@@ -99,6 +114,46 @@ public static class KeyIcons
             }
         });
         return g;
+    }
+
+    /// <summary>A plain mouse with a bold arrow beside it: "move the mouse this way" (Up / Down / Left / Right).</summary>
+    static FrameworkElement MouseMoveIcon(string dir, double h)
+    {
+        double mh = h * 0.86;                   // slightly smaller mouse, leaves room for the arrow
+        var mouse = MouseIcon("", mh);
+        double mw = mouse.Width, aw = h * 0.5;  // arrow column width
+        var c = new Canvas { Width = mw + aw, Height = h };
+        Canvas.SetLeft(mouse, 0); Canvas.SetTop(mouse, (h - mh) / 2);
+        c.Children.Add(mouse);
+        if (dir == "Rotate")
+        {
+            // circular arrow: 3/4 ring + arrow head
+            double rcx = mw + aw / 2, rcy = h / 2, rr = Math.Min(aw * 0.42, h * 0.3), th = Math.Max(2, h * 0.1);
+            Point P(double deg, double r) => new(rcx + r * Math.Cos(deg * Math.PI / 180), rcy + r * Math.Sin(deg * Math.PI / 180));
+            var arc = new PathGeometry(new[] { new PathFigure(P(-60, rr), new PathSegment[] { new ArcSegment(P(210, rr), new Size(rr, rr), 0, true, SweepDirection.Clockwise, true) }, false) });
+            c.Children.Add(new Path { Data = arc, Stroke = CapEdge, StrokeThickness = th + Math.Max(2, h * 0.08), StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Flat });
+            c.Children.Add(new Path { Data = arc, Stroke = Accent, StrokeThickness = th, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Flat });
+            // head at the arc end (210 deg), pointing along the clockwise tangent
+            double hl = h * 0.2;
+            var tip = P(210, rr);
+            double tx = -Math.Sin(210 * Math.PI / 180), ty = Math.Cos(210 * Math.PI / 180); // clockwise tangent (screen coords)
+            double nx = Math.Cos(210 * Math.PI / 180), ny = Math.Sin(210 * Math.PI / 180);
+            var head = new PointCollection { new(tip.X + tx * hl, tip.Y + ty * hl), new(tip.X + nx * hl * 0.75, tip.Y + ny * hl * 0.75), new(tip.X - nx * hl * 0.75, tip.Y - ny * hl * 0.75) };
+            c.Children.Add(new Polygon { Points = head, Fill = Accent, Stroke = CapEdge, StrokeThickness = Math.Max(1, h * 0.045), StrokeLineJoin = PenLineJoin.Round });
+            return c;
+        }
+        // Arrow (shaft + head), accent fill with a dark outline, centred in the column right of the mouse
+        double ax = mw + aw / 2, ay = h / 2, L = h * 0.36, hw = h * 0.17, sw = Math.Max(1.6, h * 0.07);
+        (double x, double y) R(double u, double v) => dir switch // u: along the arrow (+ = the way it points), v: across
+        {
+            "Up" => (ax + v, ay - u), "Down" => (ax + v, ay + u), "Left" => (ax - u, ay + v), _ => (ax + u, ay + v)
+        };
+        var pts = new PointCollection();
+        foreach (var (u, v) in new[] { (-L, -sw), (L - hw * 1.1, -sw), (L - hw * 1.1, -hw), (L, 0.0), (L - hw * 1.1, hw), (L - hw * 1.1, sw), (-L, sw) })
+        { var (x, y) = R(u, v); pts.Add(new Point(x, y)); }
+        c.Children.Add(new Polygon { Points = pts, Fill = Shadow, RenderTransform = new TranslateTransform(0.5, 1.5) });
+        c.Children.Add(new Polygon { Points = pts, Fill = Accent, Stroke = CapEdge, StrokeThickness = Math.Max(1, h * 0.045), StrokeLineJoin = PenLineJoin.Round });
+        return c;
     }
 
     /// <summary>Mouse outline with the used button (or wheel) highlighted; wheel up/down add an arrow, side buttons a tab.</summary>

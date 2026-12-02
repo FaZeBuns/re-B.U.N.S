@@ -165,7 +165,8 @@ public sealed class Engine : IDisposable
     }
 
     // Cached hotkey VK codes (0 = disabled)
-    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkLock, _hkStop, _hkTeach;
+    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkLock, _hkStop, _hkTeach, _hkHold;
+    volatile bool _stickHold; // stick-hold key is down: the mouse places the stick and it stays there
     volatile bool _hkLockWin, _hkLockTilde, _hkStopCtrlAlt;
 
     static int HotkeyCode(string name)
@@ -188,6 +189,10 @@ public sealed class Engine : IDisposable
         _hkStop = HotkeyCode(s.HotkeyStop);
         _hkStopCtrlAlt = s.StopRequiresCtrlAlt;
         _hkTeach = HotkeyCode(s.HotkeyTeach);
+        // Stick hold also accepts the middle / side mouse buttons (it's used together with the mouse)
+        int hold = string.IsNullOrWhiteSpace(s.HotkeyStickHold) ? 0 : InputNames.ToCode(s.HotkeyStickHold);
+        _hkHold = hold is > 3 and < 0x100 ? hold : 0;
+        if (_hkHold == 0) _stickHold = false;
     }
 
     public void SetProfile(Profile p)
@@ -200,7 +205,7 @@ public sealed class Engine : IDisposable
             foreach (var b in p.Bindings)
             {
                 int c = InputNames.ToCode(b.Input);
-                if (c <= 0 || b.Target == PadTarget.None) continue;
+                if (c <= 0 || b.Target is PadTarget.None or PadTarget.RStickRotate) continue;
                 list.Add(new CBind(c, b));
                 mapped[c] = true;
             }
@@ -326,6 +331,7 @@ public sealed class Engine : IDisposable
         Interlocked.Exchange(ref _accY, 0);
         Array.Clear(_down);
         Array.Clear(_isDoubleTapHold);
+        _stickHold = false;
         Locked = v;
         Native.SetSystemCursorHidden(Active);
         StateChanged?.Invoke();
@@ -445,6 +451,15 @@ public sealed class Engine : IDisposable
             }
         }
 
+        // Stick hold (keyboard key variant)
+        int hkHold = _hkHold;
+        if (hkHold != 0 && code == hkHold && (Active || _stickHold || _swallowedDown[code]))
+        {
+            if (isDown) { _stickHold = Active; _swallowedDown[code] = true; }
+            else { _stickHold = false; _swallowedDown[code] = false; }
+            return (IntPtr)1;
+        }
+
         // Quick Scenario Switcher hotkeys: F1 (On Foot), F2 (Vehicles), F3 (Melee), F4 (Aiming)
         if (Active && isDown)
         {
@@ -523,6 +538,15 @@ public sealed class Engine : IDisposable
             return (IntPtr)1;
         }
 
+        // Stick hold (mouse button variant, e.g. Mouse 4)
+        int hkHoldM = _hkHold;
+        if (hkHoldM != 0 && code == hkHoldM && down.HasValue && (Active || _stickHold || _swallowedDown[code]))
+        {
+            if (down.Value) { _stickHold = Active; _swallowedDown[code] = true; }
+            else { _stickHold = false; _swallowedDown[code] = false; }
+            return (IntPtr)1;
+        }
+
         if (down == false && _swallowedDown[code])
         {
             if (code == 2 && _aimSwitchedFromOnFoot)
@@ -588,6 +612,7 @@ public sealed class Engine : IDisposable
         Native.timeBeginPeriod(1);
         var sw = Stopwatch.StartNew();
         double last = 0, vx = 0, vy = 0;
+        double hx = 0, hy = 0; bool holding = false; // stick-hold position (unit circle)
         long nextProcCheck = 0;
         try
         {
@@ -704,8 +729,21 @@ public sealed class Engine : IDisposable
 
                 int dx = Interlocked.Exchange(ref _accX, 0), dy = Interlocked.Exchange(ref _accY, 0);
                 var ms = p.Mouse;
-                if (active && ms.Stick != MouseStick.None)
+                if (active && ms.Stick != MouseStick.None && _stickHold)
                 {
+                    // Stick hold: the mouse moves the stick like a thumb and it STAYS there (no spring back to centre).
+                    // Hold down -> stays fully down (hotwiring); move in circles -> the stick rotates along its edge
+                    // (key cloner). Released -> back to centre and normal mouse look.
+                    if (!holding) { holding = true; hx = hy = 0; vx = vy = 0; }
+                    double gy = ms.InvertY ? dy : -dy;
+                    hx += dx / StickHoldCounts; hy += gy / StickHoldCounts;
+                    Circle(ref hx, ref hy);
+                    if (ms.Stick == MouseStick.Right) { rx = Math.Clamp(rx + hx, -1, 1); ry = Math.Clamp(ry + hy, -1, 1); Circle(ref rx, ref ry); }
+                    else { lx = Math.Clamp(lx + hx, -1, 1); ly = Math.Clamp(ly + hy, -1, 1); Circle(ref lx, ref ly); }
+                }
+                else if (active && ms.Stick != MouseStick.None)
+                {
+                    if (holding) { holding = false; hx = hy = 0; }
                     // Exponential low-pass velocity filter (polling-rate independent for 125Hz–1000Hz mice)
                     double tau = Math.Clamp(ms.SmoothingMs, 2.0, 40.0);
                     double decay = Math.Exp(-dt / tau);
@@ -771,6 +809,9 @@ public sealed class Engine : IDisposable
         _ovCodes = codes; _ovBinds = binds; _ovScenario = scenario;
         return codes;
     }
+
+    /// <summary>Mouse counts (pixels of raw movement) for a full stick deflection while the stick-hold key is held.</summary>
+    const double StickHoldCounts = 150;
 
     static void Circle(ref double x, ref double y)
     {
