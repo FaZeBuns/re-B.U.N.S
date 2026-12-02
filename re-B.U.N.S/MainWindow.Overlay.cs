@@ -201,6 +201,14 @@ public partial class MainWindow
             FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
         });
 
+        // Automatic On Foot / Vehicles from the HUD
+        addCheck(c, "Auto-switch On Foot ↔ Vehicles (reads the minimap)", s.AutoScenarioFromHud, v => { s.AutoScenarioFromHud = v; s.Save(); });
+        c.Children.Add(new TextBlock
+        {
+            Text = "Minimap at the bottom left without the money at the top right = in a vehicle; no minimap = on foot. Pressing D-pad down (minimap + money) changes nothing. Works even with the prompt overlay off, while the pad is locked. Needs the stream full screen in the game window above.",
+            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8)
+        });
+
         // Teach
         _ovTeachBtn = new Button { Content = "Teach icon (3 s countdown)", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(14, 6, 14, 6) };
         _ovTeachBtn.Click += (_, _) => StartTeachCountdown();
@@ -290,6 +298,8 @@ public partial class MainWindow
             _ovProc.Refresh();
             double mb = _ovProc.PrivateMemorySize64 / 1048576.0;
             string text = _ovDetector.StatusText();
+            string hud = _ovDetector.HudStatus;
+            if (hud != "") text += $"\nAuto scenario: {hud} · now: {_engine.CurrentScenario}";
             if (_ovDetector.WindowCaptureHasBorder) text += "\nYellow border shown: allow hiding it with the button above (Windows Settings).";
             if (Environment.TickCount64 < _ovNoteUntil && _ovNote != "") text = _ovNote + "\n" + text;
             _ovStatus.Text = text + "\nMemory: " + mb.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " MB";

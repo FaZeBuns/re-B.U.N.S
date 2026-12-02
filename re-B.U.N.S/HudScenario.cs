@@ -1,0 +1,126 @@
+using System.IO;
+using Cv = OpenCvSharp;
+
+namespace ReBuns;
+
+/// <summary>
+/// Automatic On Foot / Vehicles switching from GTA VI's HUD (grayscale game frame, any resolution, 16:9 HUD):
+/// - the minimap (bottom-left) shows its player arrow while driving - and on foot after a D-pad-down press;
+/// - D-pad down also shows the money with its two icons at the top right (getting shot while driving shows the
+///   health bars at the top left, which is why those are NOT used).
+/// Minimap arrow without money icons = in a vehicle; neither = on foot. Switches only when the stable HUD state
+/// changes, so a scenario picked with F1-F4 is kept until the HUD actually changes.
+/// Measured on 1080p stream captures (masked correlation): arrow 0.88-1.00 shown / &lt;= 0.39 not shown;
+/// money icons 1.00 shown (D-pad, ATM, shop) / 0.27 while driving.
+/// </summary>
+public sealed class HudScenario : IDisposable
+{
+    public const string OnFoot = "On Foot", Vehicles = "Land / Water Vehicles";
+    const double ArrowOn = 0.65, ArrowOff = 0.50, MoneyOn = 0.70;
+    const int VehicleFrames = 2, FootFrames = 5; // consecutive checks (~5/s) before a change counts
+
+    readonly Cv.Mat _arrow, _money;     // 1080p templates (gray)
+    Cv.Mat _arrowS, _arrowM, _moneyS, _moneyM, _res = new();
+    int _scaledFor = -1;
+    string _stable;                     // last stable state: "vehicle" / "foot" (null = unknown yet)
+    string _pending; int _pendingCount;
+
+    /// <summary>Last raw reading, for the status line.</summary>
+    public string Seen { get; private set; } = "";
+
+    public HudScenario()
+    {
+        _arrow = Load("Hud/arrow.png");
+        _money = Load("Hud/money.png");
+    }
+
+    static Cv.Mat Load(string name)
+    {
+        using var s = typeof(HudScenario).Assembly.GetManifestResourceStream(name) ?? throw new InvalidOperationException("missing " + name);
+        using var ms = new MemoryStream();
+        s.CopyTo(ms);
+        return Cv.Cv2.ImDecode(ms.ToArray(), Cv.ImreadModes.Grayscale);
+    }
+
+    void Scale(int h)
+    {
+        if (h == _scaledFor) return;
+        _arrowS?.Dispose(); _arrowM?.Dispose(); _moneyS?.Dispose(); _moneyM?.Dispose();
+        double s = h / 1080.0;
+        _arrowS = Resize(_arrow, s);
+        _arrowM = Discs(_arrowS.Width, _arrowS.Height, s, (13, 13, 10));
+        _moneyS = Resize(_money, s);
+        _moneyM = Discs(_moneyS.Width, _moneyS.Height, s, (14, 16, 12), (14, 55, 12));
+        _scaledFor = h;
+    }
+
+    static Cv.Mat Resize(Cv.Mat m, double s)
+    {
+        var r = new Cv.Mat();
+        Cv.Cv2.Resize(m, r, new Cv.Size(Math.Max(4, (int)Math.Round(m.Width * s)), Math.Max(4, (int)Math.Round(m.Height * s))), 0, 0,
+            s < 1 ? Cv.InterpolationFlags.Area : Cv.InterpolationFlags.Linear);
+        return r;
+    }
+
+    static Cv.Mat Discs(int w, int h, double s, params (int X, int Y, int R)[] discs)
+    {
+        var m = new Cv.Mat(h, w, Cv.MatType.CV_8UC1, Cv.Scalar.All(0));
+        foreach (var d in discs) Cv.Cv2.Circle(m, new Cv.Point(d.X * s, d.Y * s), Math.Max(2, (int)Math.Round(d.R * s)), Cv.Scalar.All(255), -1);
+        return m;
+    }
+
+    /// <summary>Best masked score of <paramref name="tpl"/> with its top-left near (x, y) in <paramref name="gray"/>.</summary>
+    double Score(Cv.Mat gray, Cv.Mat tpl, Cv.Mat mask, double x, double y, double slack)
+    {
+        int x0 = Math.Max(0, (int)(x - slack)), y0 = Math.Max(0, (int)(y - slack));
+        int x1 = Math.Min(gray.Width, (int)(x + tpl.Width + slack)), y1 = Math.Min(gray.Height, (int)(y + tpl.Height + slack));
+        if (x1 - x0 < tpl.Width + 1 || y1 - y0 < tpl.Height + 1) return 0;
+        using var roi = new Cv.Mat(gray, new Cv.Rect(x0, y0, x1 - x0, y1 - y0));
+        PromptDetector.MaskedMatchPublic(roi, tpl, mask, _res);
+        PromptDetector.SanitizePublic(_res);
+        Cv.Cv2.MinMaxLoc(_res, out _, out double max);
+        return max;
+    }
+
+    /// <summary>One check on a full game frame (gray, target resolution). Switches the engine's scenario on a stable change.</summary>
+    public void Update(Cv.Mat gray, Engine engine)
+    {
+        if (gray == null || gray.Empty() || gray.Height < 200) return;
+        Scale(gray.Height);
+        double s = gray.Height / 1080.0, slack = 22 * s;
+        // minimap arrow: centre (179, 64 px above the bottom) in 1080p; money icons: centre 47 px from the right, y 42 / 81
+        double arrow = Score(gray, _arrowS, _arrowM, 179 * s - _arrowS.Width / 2.0, gray.Height - 64 * s - _arrowS.Height / 2.0, slack);
+        double money = Score(gray, _moneyS, _moneyM, gray.Width - (47 + 14) * s, 26 * s, slack);
+
+        string state = arrow >= ArrowOn ? (money >= MoneyOn ? "dpad" : "vehicle") : arrow < ArrowOff ? "foot" : null;
+        Seen = state switch
+        {
+            "vehicle" => "minimap → in a vehicle",
+            "dpad" => "minimap + money → D-pad info (no change)",
+            "foot" => "no minimap → on foot",
+            _ => "unsure"
+        };
+        if (state is null or "dpad") { _pending = null; _pendingCount = 0; return; }
+        if (state == _stable) { _pending = null; _pendingCount = 0; return; }
+        if (state != _pending) { _pending = state; _pendingCount = 0; }
+        if (++_pendingCount < (state == "vehicle" ? VehicleFrames : FootFrames)) return;
+
+        bool first = _stable == null;
+        _stable = state; _pending = null; _pendingCount = 0;
+        if (first && state == "foot") return; // starting up on foot: nothing to undo
+        string cur = engine.CurrentScenario ?? "";
+        if (state == "vehicle" && (cur.Equals(OnFoot, StringComparison.OrdinalIgnoreCase) || cur.Equals("Melee", StringComparison.OrdinalIgnoreCase)))
+            engine.SetScenario(Vehicles);
+        else if (state == "foot" && cur.Equals(Vehicles, StringComparison.OrdinalIgnoreCase))
+            engine.SetScenario(OnFoot);
+    }
+
+    /// <summary>Forget the stable state (pad unlocked / feature turned off).</summary>
+    public void Reset() { _stable = null; _pending = null; _pendingCount = 0; Seen = ""; }
+
+    public void Dispose()
+    {
+        _arrow.Dispose(); _money.Dispose(); _res.Dispose();
+        _arrowS?.Dispose(); _arrowM?.Dispose(); _moneyS?.Dispose(); _moneyM?.Dispose();
+    }
+}

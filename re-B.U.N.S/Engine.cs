@@ -140,6 +140,15 @@ public sealed class Engine : IDisposable
     bool _aimSwitchedFromOnFoot;
     public string CurrentScenario { get; set; } = "On Foot";
 
+    /// <summary>Switch scenario from outside the input hooks (e.g. HUD-based auto switching); thread-safe like the hotkeys.</summary>
+    public void SetScenario(string scenario)
+    {
+        if (string.Equals(CurrentScenario, scenario, StringComparison.OrdinalIgnoreCase)) return;
+        _aimSwitchedFromOnFoot = false;
+        CurrentScenario = scenario;
+        StateChanged?.Invoke();
+    }
+
     Thread _hookThread, _tickThread;
     uint _hookThreadId;
     IntPtr _kbHook, _msHook;

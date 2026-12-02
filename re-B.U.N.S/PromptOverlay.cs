@@ -553,7 +553,9 @@ public sealed class PromptDetector : IDisposable
                 if (st != OverlayState.Scanning)
                 {
                     State = st;
-                    Idle();
+                    bool hud = HudWanted;
+                    Idle(keepCapture: hud);
+                    if (hud) HudOnlyStep(); else _hud?.Reset();
                     _stopEvt.Wait(200);
                     continue;
                 }
@@ -606,13 +608,32 @@ public sealed class PromptDetector : IDisposable
         }
     }
 
-    /// <summary>Hide the overlay (once) and forget tracks while the detector is not scanning.</summary>
-    void Idle()
+    /// <summary>Prompt overlay off but HUD switching on: capture the game frame and check the HUD only (~5/s).</summary>
+    void HudOnlyStep()
     {
-        lock (_sync) IdleLocked();
+        try
+        {
+            long now = Environment.TickCount64;
+            if (now >= _nextResolve || _target.IsEmpty)
+            {
+                TryResolveTarget(out var tgt, out var desc, out var hwnd);
+                lock (_sync) { _target = tgt; _targetDesc = desc; }
+                SyncWindowCapture(tgt.Width >= 64 ? hwnd : IntPtr.Zero);
+                _nextResolve = now + 1000;
+            }
+            if (_target.Width < 64 || _target.Height < 64) return;
+            if (CaptureFrame(_target)) CheckHud();
+        }
+        catch (Exception ex) { PromptLog.Write("HUD-only capture failed", ex); }
     }
 
-    void IdleLocked()
+    /// <summary>Hide the overlay (once) and forget tracks while the detector is not scanning.</summary>
+    void Idle(bool keepCapture = false)
+    {
+        lock (_sync) IdleLocked(keepCapture);
+    }
+
+    void IdleLocked(bool keepCapture = false)
     {
         _tracks.Clear();
         _winScans = 0; _winStart = Environment.TickCount64; ScansPerSec = 0; AvgScanMs = 0; CaptureMs = 0; MatchMs = 0;
@@ -621,6 +642,7 @@ public sealed class PromptDetector : IDisposable
             _published = false; _lastSig = 0;
             _publish(new PromptSnapshot(Drw.Rectangle.Empty, Array.Empty<PromptHit>(), ""));
         }
+        if (keepCapture) return; // HUD switching still reads the game frame
         if (_bmp != null) DisposeBuffers(); // free capture memory while idle
         if (_wcap != null) { var w = _wcap; Volatile.Write(ref _wcap, null); w.Dispose(); }
     }
@@ -707,38 +729,56 @@ public sealed class PromptDetector : IDisposable
     static bool Fits(Cv.Mat tpl, int bw, int bh) =>
         bw >= 0.5 * tpl.Width && bw <= 1.6 * tpl.Width && bh >= 0.5 * tpl.Height && bh <= 1.6 * tpl.Height;
 
-    void ScanOnce(long now)
+    /// <summary>Full game frame of target <paramref name="r"/> into _gray (window capture when running, else GDI). False = no frame.</summary>
+    bool CaptureFrame(Drw.Rectangle r)
     {
-        var r = _target;
         int w = r.Width, h = r.Height;
-        long c0 = Stopwatch.GetTimestamp();
+        var wc = Volatile.Read(ref _wcap);
+        if (wc != null && !wc.Closed && wc.FrameId > 0)
+        {
+            // The target window's own content (other windows and our overlay on top are not in it)
+            if (!wc.Grab(new Drw.Rectangle(0, 0, w, h), _gray, -1, 0, out _, out _)) return false;
+            return _gray.Width == w && _gray.Height == h; // window being resized: the next scan catches up
+        }
         if (_bmp == null || _bmp.Width != w || _bmp.Height != h)
         {
             _gfx?.Dispose(); _bmp?.Dispose();
             _bmp = new Drw.Bitmap(w, h, Drw.Imaging.PixelFormat.Format32bppRgb);
             _gfx = Drw.Graphics.FromImage(_bmp);
         }
-        if (_tplHeight != h) lock (_sync) BuildScaledTemplates(h);
+        // Screen-DC copy (no CAPTUREBLT: our own layered overlay is not captured; hardware video is).
+        _gfx.CopyFromScreen(r.X, r.Y, 0, 0, new Drw.Size(w, h), Drw.CopyPixelOperation.SourceCopy);
+        var data = _bmp.LockBits(new Drw.Rectangle(0, 0, w, h), Drw.Imaging.ImageLockMode.ReadOnly, Drw.Imaging.PixelFormat.Format32bppRgb);
+        try
+        {
+            using var src = Cv.Mat.FromPixelData(h, w, Cv.MatType.CV_8UC4, data.Scan0, data.Stride);
+            Cv.Cv2.CvtColor(src, _gray, Cv.ColorConversionCodes.BGRA2GRAY);
+        }
+        finally { _bmp.UnlockBits(data); }
+        return true;
+    }
 
-        var wc = Volatile.Read(ref _wcap);
-        if (wc != null && !wc.Closed && wc.FrameId > 0)
-        {
-            // The target window's own content (other windows and our overlay on top are not in it)
-            if (!wc.Grab(new Drw.Rectangle(0, 0, w, h), _gray, -1, 0, out _, out _)) return;
-            if (_gray.Width != w || _gray.Height != h) return; // window being resized: the next scan catches up
-        }
-        else
-        {
-            // Screen-DC copy (no CAPTUREBLT: our own layered overlay is not captured; hardware video is).
-            _gfx.CopyFromScreen(r.X, r.Y, 0, 0, new Drw.Size(w, h), Drw.CopyPixelOperation.SourceCopy);
-            var data = _bmp.LockBits(new Drw.Rectangle(0, 0, w, h), Drw.Imaging.ImageLockMode.ReadOnly, Drw.Imaging.PixelFormat.Format32bppRgb);
-            try
-            {
-                using var src = Cv.Mat.FromPixelData(h, w, Cv.MatType.CV_8UC4, data.Scan0, data.Stride);
-                Cv.Cv2.CvtColor(src, _gray, Cv.ColorConversionCodes.BGRA2GRAY);
-            }
-            finally { _bmp.UnlockBits(data); }
-        }
+    // ---- HUD-based On Foot / Vehicles switching ----
+    HudScenario _hud;
+    bool HudWanted => AppSettings.Instance.AutoScenarioFromHud && _engine.Running && _engine.Locked;
+    /// <summary>What the HUD check sees right now ("" when off).</summary>
+    public string HudStatus => HudWanted ? (_hud?.Seen ?? "") : "";
+
+    void CheckHud()
+    {
+        if (!HudWanted) { _hud?.Reset(); return; }
+        try { (_hud ??= new HudScenario()).Update(_gray, _engine); }
+        catch (Exception ex) { PromptLog.Write("HUD scenario check failed", ex); }
+    }
+
+    void ScanOnce(long now)
+    {
+        var r = _target;
+        int w = r.Width, h = r.Height;
+        long c0 = Stopwatch.GetTimestamp();
+        if (_tplHeight != h) lock (_sync) BuildScaledTemplates(h);
+        if (!CaptureFrame(r)) return;
+        CheckHud();
         Cv.Cv2.Resize(_gray, _small, new Cv.Size(), ScanScale, ScanScale, Cv.InterpolationFlags.Area);
         long c1 = Stopwatch.GetTimestamp();
 
@@ -1322,6 +1362,9 @@ public sealed class PromptDetector : IDisposable
     }
 
     /// <summary>Masked correlation can produce NaN/inf on perfectly flat patches; treat those as "no match".</summary>
+    internal static void MaskedMatchPublic(Cv.Mat img, Cv.Mat tpl, Cv.Mat mask, Cv.Mat res) => MaskedMatch(img, tpl, mask, res);
+    internal static void SanitizePublic(Cv.Mat res) => SanitizeScores(res);
+
     static void SanitizeScores(Cv.Mat res)
     {
         Cv.Cv2.PatchNaNs(res, 0);
