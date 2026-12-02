@@ -147,6 +147,8 @@ public sealed class WindowCapture : IDisposable
         _pool.FrameArrived += OnFrameArrived;
         _session = _pool.CreateCaptureSession(_item);
         try { _session.IsCursorCaptureEnabled = false; } catch { }   // Windows 10 2004+
+        // Windows 11 24H2+: default throttles window capture to ~47 frames/s; 1 ms = every frame the window presents (60/s stream)
+        try { if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100)) _session.MinUpdateInterval = TimeSpan.FromMilliseconds(1); } catch (Exception ex) { PromptLog.Write("MinUpdateInterval failed", ex); }
         if (Borderless)
         {
             try { _session.IsBorderRequired = false; }                // Windows 11: no yellow border around the window
@@ -162,7 +164,9 @@ public sealed class WindowCapture : IDisposable
             using var frame = pool.TryGetNextFrame();
             if (frame == null) return;
             var size = frame.ContentSize;
-            long stamp = (long)(frame.SystemRelativeTime.Ticks * (double)Stopwatch.Frequency / TimeSpan.TicksPerSecond);
+            // Arrival time. (SystemRelativeTime reads ~11 ms in the FUTURE on Chrome windows, which disabled the label
+            // motion's prediction and made labels trail the icon.)
+            long stamp = Stopwatch.GetTimestamp();
             lock (_lock)
             {
                 if (_closed || _pool == null) return;
