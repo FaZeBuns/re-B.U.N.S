@@ -386,6 +386,7 @@ public sealed class PromptDetector : IDisposable
         public long Last;               // TickCount64 when last confirmed (hold timer)
         public long Stamp;              // Stopwatch ticks of the capture that produced Cx/Cy
         public long Followed;           // TickCount64 of the last successful follow step
+        public long FailSince;          // TickCount64 the follower started missing it (0 = found last time / confirmed by a scan)
         public Tpl Tpl;
         public STpl S;                  // template at the size currently matched
         public STpl[] Sizes;            // S and one size step either side (full-res), for growing/shrinking prompts
@@ -903,7 +904,7 @@ public sealed class PromptDetector : IDisposable
                 if (d <= lim * lim * 2 && d < bestD) { best = c; bestD = d; }
             }
             if (best == null) { pending.Add(hit); continue; }
-            _claimed.Add(best); best.Last = now;
+            _claimed.Add(best); best.Last = now; best.FailSince = 0;
             // The follower measures sub-pixel at ~60/s; a full-scan hit (whole pixels, older frame) only takes over
             // when following has stalled.
             if (now - best.Followed > 120) { Place(best, hit.Rect, stamp); SetSizes(best, hit); }
@@ -918,7 +919,7 @@ public sealed class PromptDetector : IDisposable
                 int d = Dist2(c.Rect, hit.Rect);
                 if (d <= jump * jump && d < bestD) { best = c; bestD = d; }
             }
-            if (best != null) { _claimed.Add(best); Place(best, hit.Rect, stamp); SetSizes(best, hit); best.Last = now; continue; }
+            if (best != null) { _claimed.Add(best); Place(best, hit.Rect, stamp); SetSizes(best, hit); best.Last = now; best.FailSince = 0; continue; }
             if (hit.Score < thr) continue; // weak hit: may keep an existing label alive, never start one
             var tr = new Track { Target = hit.Tpl.Icon.Target, Last = now };
             Place(tr, hit.Rect, stamp); SetSizes(tr, hit);
@@ -928,7 +929,7 @@ public sealed class PromptDetector : IDisposable
         // (e.g. a frame misread as one button, then followed) - the newest scan verdict wins.
         foreach (var hit in _kept)
             _tracks.RemoveAll(t => t.Target != hit.Tpl.Icon.Target && !_claimed.Contains(t) && Overlaps(t.Rect, hit.Rect));
-        _tracks.RemoveAll(t => now - t.Last > HoldMs);
+        Prune(now);
     }
 
     /// <summary>Centres closer than half the smaller box: the same on-screen icon.</summary>
@@ -1068,7 +1069,7 @@ public sealed class PromptDetector : IDisposable
             lock (_sync)
             {
                 long now = Environment.TickCount64;
-                _tracks.RemoveAll(t => now - t.Last > HoldMs);
+                Prune(now);
                 if (_target == r && State == OverlayState.Scanning) PublishIfChanged(r);
             }
         }
@@ -1086,7 +1087,7 @@ public sealed class PromptDetector : IDisposable
             using var sub = new Cv.Mat(_trkGray, new Cv.Rect(roi.X - union.X, roi.Y - union.Y, roi.Width, roi.Height));
             FollowIcon(tr, roi, sub, thrKeep, now, stamp);
         }
-        _tracks.RemoveAll(t => now - t.Last > HoldMs);
+        Prune(now);
         PublishIfChanged(r);
     }
 
@@ -1160,14 +1161,24 @@ public sealed class PromptDetector : IDisposable
         }
         if (tr.Tpl != null && IsRDisc(tr.Tpl)) thrKeep = Math.Max(thrKeep, RDiscKeep);
         FTrace(string.Create(CultureInfo.InvariantCulture, $"W,{tr.Target},{bestScore:F3},{thrKeep:F2},{bx:F1},{by:F1},{(bestSt == null ? 0 : sizes.Length)}"));
-        if (bestSt == null || bestScore < thrKeep) return; // not found: the label holds for HoldMs, the next full scan decides
+        if (bestSt == null || bestScore < thrKeep) { if (tr.FailSince == 0) tr.FailSince = now; return; } // not found: see Prune
         double kk = bestSt.FullRes ? 1.0 : ScanScale;
         int w = (int)Math.Round(bestSt.Img.Width / kk), h = (int)Math.Round(bestSt.Img.Height / kk);
         tr.S = bestSt;
         tr.Cx = bx; tr.Cy = by; tr.Stamp = stamp;
         tr.Rect = new Drw.Rectangle((int)Math.Round(bx - w / 2.0), (int)Math.Round(by - h / 2.0), w, h);
-        tr.Last = now; tr.Followed = now;
+        tr.Last = now; tr.Followed = now; tr.FailSince = 0;
     }
+
+    /// <summary>
+    /// Drops labels whose button is gone: not confirmed for HoldMs, or missed by the follower on every frame for
+    /// LostMs with no full scan seeing it there meanwhile. (Label traces: when a prompt jumps to another object the
+    /// old label used to sit on the empty spot for the whole HoldMs while the follower scored 0.24-0.47 there - a
+    /// real button scores 0.83-0.93.)
+    /// </summary>
+    void Prune(long now) =>
+        _tracks.RemoveAll(t => now - t.Last > HoldMs || (t.FailSince != 0 && now - t.FailSince > LostMs));
+    const int LostMs = 150;
 
     /// <summary>Sub-pixel offset of a correlation peak (parabola through the neighbours), each in [-0.5, 0.5].</summary>
     static (double dx, double dy) SubPixel(Cv.Mat res, Cv.Point p)
