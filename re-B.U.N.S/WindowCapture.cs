@@ -110,14 +110,48 @@ public sealed class WindowCapture : IDisposable
         }
     }
 
+    /// <summary>True when this capture runs without Windows' yellow border.</summary>
+    public bool Borderless { get; private set; }
+    static bool _loggedDenied;
+
+    /// <summary>
+    /// Windows 11 draws a yellow border around a captured window unless the app is granted borderless capture.
+    /// Desktop apps get it only when the user allows it in Settings → Privacy &amp; security → Screenshot borders
+    /// (otherwise: DeniedByUser, and IsBorderRequired = false is silently ignored). Cheap; asked on every start.
+    /// </summary>
+    public static bool BorderlessAllowed()
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 20348)) return false;
+            var st = GraphicsCaptureAccess.RequestAccessAsync(GraphicsCaptureAccessKind.Borderless).AsTask().GetAwaiter().GetResult();
+            if (st == Windows.Security.Authorization.AppCapabilityAccess.AppCapabilityAccessStatus.Allowed) { _loggedDenied = false; return true; }
+            if (!_loggedDenied) { _loggedDenied = true; PromptLog.Write($"Borderless capture: {st} (Settings > Privacy & security > Screenshot borders)"); }
+        }
+        catch (Exception ex) { PromptLog.Write("Borderless capture request failed", ex); }
+        return false;
+    }
+
+    /// <summary>Opens the Windows Settings page that lets desktop apps turn off the capture border.</summary>
+    public static void OpenBorderSettings()
+    {
+        try { Process.Start(new ProcessStartInfo("ms-settings:privacy-graphicsCaptureWithoutBorder") { UseShellExecute = true }); }
+        catch { try { Process.Start(new ProcessStartInfo("ms-settings:privacy") { UseShellExecute = true }); } catch { } }
+    }
+
     void Start()
     {
+        Borderless = BorderlessAllowed();
         _poolSize = _item.Size;
         _pool = Direct3D11CaptureFramePool.CreateFreeThreaded(_winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, _poolSize);
         _pool.FrameArrived += OnFrameArrived;
         _session = _pool.CreateCaptureSession(_item);
         try { _session.IsCursorCaptureEnabled = false; } catch { }   // Windows 10 2004+
-        try { _session.IsBorderRequired = false; } catch { }         // Windows 11: no yellow border around the window
+        if (Borderless)
+        {
+            try { _session.IsBorderRequired = false; }                // Windows 11: no yellow border around the window
+            catch (Exception ex) { Borderless = false; PromptLog.Write("Turning off the capture border failed", ex); }
+        }
         _session.StartCapture();
     }
 

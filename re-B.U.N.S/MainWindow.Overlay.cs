@@ -185,7 +185,20 @@ public partial class MainWindow
         c.Children.Add(new TextBlock
         {
             Text = "Needs a game window picked above (not \"Screen the mouse is locked to\"). In Discord, share your Screen, not the browser window.",
-            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8)
+            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 4)
+        });
+        var borderBtn = new Button
+        {
+            Content = "Hide the yellow border around the game window…", HorizontalAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 0, 2),
+            ToolTip = "Opens Windows Settings > Privacy & security > Screenshot borders. Turn on letting desktop apps hide the border; the overlay picks it up within a few seconds."
+        };
+        borderBtn.Click += (_, _) => WindowCapture.OpenBorderSettings();
+        c.Children.Add(borderBtn);
+        c.Children.Add(new TextBlock
+        {
+            Text = "Windows draws that border while an app reads a window. It can only be hidden after you allow it in Windows Settings (Screenshot borders).",
+            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
         });
 
         // Teach
@@ -277,6 +290,7 @@ public partial class MainWindow
             _ovProc.Refresh();
             double mb = _ovProc.PrivateMemorySize64 / 1048576.0;
             string text = _ovDetector.StatusText();
+            if (_ovDetector.WindowCaptureHasBorder) text += "\nYellow border shown: allow hiding it with the button above (Windows Settings).";
             if (Environment.TickCount64 < _ovNoteUntil && _ovNote != "") text = _ovNote + "\n" + text;
             _ovStatus.Text = text + "\nMemory: " + mb.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " MB";
         }

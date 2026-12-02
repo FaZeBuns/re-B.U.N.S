@@ -488,7 +488,10 @@ public sealed class PromptDetector : IDisposable
 
     // ---- Window capture (an app window target): only that window's own pixels, never other windows on top ----
     WindowCapture _wcap;   // created/replaced/disposed by the scan thread; read by the follow thread
-    long _wcapRetryAt;
+    long _wcapRetryAt, _borderRecheckAt;
+
+    /// <summary>Window capture is running but Windows still draws its yellow border (not allowed in Settings).</summary>
+    public bool WindowCaptureHasBorder { get { var w = Volatile.Read(ref _wcap); return w != null && !w.Closed && !w.Borderless; } }
 
     /// <summary>True while the detector reads the target window's own content (our overlay can't confuse it).</summary>
     public bool WindowCaptureActive { get { var w = Volatile.Read(ref _wcap); return w != null && !w.Closed && w.FrameId > 0; } }
@@ -497,8 +500,14 @@ public sealed class PromptDetector : IDisposable
     void SyncWindowCapture(IntPtr hwnd)
     {
         var cur = _wcap;
-        if (cur != null && cur.Hwnd == hwnd && !cur.Closed) return;
-        if (cur != null) { Volatile.Write(ref _wcap, null); cur.Dispose(); }
+        if (cur != null && cur.Hwnd == hwnd && !cur.Closed)
+        {
+            // Yellow border on: once the user allows borderless capture in Windows Settings, restart without it.
+            if (cur.Borderless || Environment.TickCount64 < _borderRecheckAt) return;
+            _borderRecheckAt = Environment.TickCount64 + 5000;
+            if (!WindowCapture.BorderlessAllowed()) return;
+        }
+        if (cur != null) { Volatile.Write(ref _wcap, null); cur.Dispose(); _wcSeenReset = true; }
         if (hwnd == IntPtr.Zero || Environment.TickCount64 < _wcapRetryAt) return;
         var wc = WindowCapture.TryCreate(hwnd);
         if (wc == null) { _wcapRetryAt = Environment.TickCount64 + 10000; PromptLog.Write("Window capture unavailable; using screen capture"); return; }
@@ -845,6 +854,7 @@ public sealed class PromptDetector : IDisposable
     const int MaxUnionArea = 640 * 640; // GDI: grab one area covering all labels when they're this close together
     const int DupMinPeriodMs = 3;       // DXGI / window capture: each grab waits for the next frame; never loop faster than this
     long _wcSeen = -1;                  // follow thread: last window-capture frame used
+    volatile bool _wcSeenReset;         // a new window capture started: its frame ids start again at 0
     readonly List<(Track Tr, Drw.Rectangle Roi)> _trkRois = new();
 
     /// <summary>
@@ -917,6 +927,7 @@ public sealed class PromptDetector : IDisposable
         {
             // Window capture: read the area around all labels as soon as the window has a new frame.
             if (_dup != null) FreeFollowCapture();
+            if (_wcSeenReset) { _wcSeenReset = false; _wcSeen = -1; }
             if (!wc.Grab(union, _trkGray, _wcSeen, 25, out long id, out long wstamp)) return true;
             _wcSeen = id;
             if (_trkGray.Width != union.Width || _trkGray.Height != union.Height) return true;
