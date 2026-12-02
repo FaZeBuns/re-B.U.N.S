@@ -203,7 +203,7 @@ public static class Program
         for (int i = 0; i < 300; i++) { engine.SimulateInputForTest(0, false, mouseDx: 2, mouseDy: 0); engine.StepTick(1.0); }
         int stopMs = 0;
         while (stopMs < 200 && Look(engine.Snapshot) != 0) { engine.StepTick(1.0); stopMs++; }
-        double win = Math.Max(rebuns.Mouse.SmoothingMs, 3);
+        double win = Math.Max(rebuns.Mouse.SmoothingMs, 17); // the window is at least one 60 fps frame
         if (stopMs > win + 3) throw new Exception($"Mouse filter: the stick kept turning {stopMs} ms after the mouse stopped (window {win} ms).");
         Console.WriteLine($"Mouse filter: 1-count nudge holds {nudgeMs} ms, stops {stopMs} ms after the mouse ✓");
 

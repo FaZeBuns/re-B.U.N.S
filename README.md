@@ -86,7 +86,7 @@ Your mouse drives the look stick so it feels as close to real mouse aim as a con
 
 ### 🏷️ Button Prompt Overlay
 - Shows **your keyboard / mouse key** right on top of GTA 6's on-screen controller prompts (`A`, `✕`, `LB`, D-pad, `L3/R3`, stick prompts…), drawn as key / mouse icons that follow the prompts as they move.
-- Built-in icons for **Xbox and PlayStation 5** prompts (`A/B/X/Y` and `✕/○/□/△`, bumpers, triggers, sticks, D-pad, View/Menu and Touchpad/Options).
+- Built-in icons for **Xbox and PlayStation 5** prompts (`A/B/X/Y` and `✕/○/□/△`, bumpers, triggers, sticks, D-pad, View/Menu and Options).
 - Reads the game window directly and works on bright surfaces (ATM screens, shop menus) and 1080p streams; visible in **Discord / OBS** screen shares. Settings live on their own **OVERLAY** tab.
 
 ### ⚙️ App

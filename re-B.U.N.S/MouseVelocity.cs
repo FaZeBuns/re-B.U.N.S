@@ -41,7 +41,9 @@ public sealed class MouseVelocity
             if (_q.Count == 0 && _burstStart < 0) _burstStart = nowMs;
             _q.Enqueue((nowMs, dx, dy)); _sx += dx; _sy += dy;
         }
-        Window = Math.Clamp(Math.Max(smoothingMs, 2.5 * _gap), 3.0, 60.0);
+        // At least one 60 fps frame: a tiny twitch is then spread over the frame instead of measured over a
+        // shorter window and stretched (which turned ~40% further than the mouse moved and felt touchy).
+        Window = Math.Clamp(Math.Max(smoothingMs, 2.5 * _gap), MinPulseMs, 60.0);
         while (_q.Count > 0 && _q.Peek().T <= nowMs - Window) { var o = _q.Dequeue(); _sx -= o.X; _sy -= o.Y; }
         if (_q.Count > 0)
         {

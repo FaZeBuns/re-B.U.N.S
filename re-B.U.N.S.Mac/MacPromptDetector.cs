@@ -71,7 +71,7 @@ public sealed class PromptIconStore
     }
 
     /// <summary>Bump when the icons in re-B.U.N.S/PromptIcons change so existing installs get the new set.</summary>
-    public const int BundledVersion = 5; // 2: L3/R3 re-cut with their arrow; 3: right stick down (hotwiring) + rotate (key cloner); 4: right stick up/down (scrolling); 5: PlayStation 5 glyphs (gta6menu_ps_*)
+    public const int BundledVersion = 6; // 2: L3/R3 re-cut with their arrow; 3: right stick down (hotwiring) + rotate (key cloner); 4: right stick up/down (scrolling); 5: PlayStation 5 glyphs (gta6menu_ps_*); 6: PS5 touchpad dropped (a plain white shape: matched bright patches everywhere)
     const int BundledTeachHeight = 2160; // the built-in icons were cut from a 3840x2160 capture
 
     /// <summary>
@@ -87,9 +87,11 @@ public sealed class PromptIconStore
         try
         {
             Directory.CreateDirectory(Dir);
+            var bundled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var res in asm.GetManifestResourceNames().Where(n => n.StartsWith("PromptIcons/", StringComparison.Ordinal) && n.EndsWith(".png", StringComparison.OrdinalIgnoreCase)))
             {
                 string file = res["PromptIcons/".Length..];
+                bundled.Add(file);
                 string name = Path.GetFileNameWithoutExtension(file);
                 int us = name.LastIndexOf('_');
                 if (us < 0 || !Enum.TryParse<PadTarget>(name[(us + 1)..], out var target) || target == PadTarget.None) continue;
@@ -102,6 +104,16 @@ public sealed class PromptIconStore
                         _icons.Add(new PromptIcon { File = file, Target = target, TeachTargetHeight = BundledTeachHeight });
                 }
                 installed++;
+            }
+            // Built-in icons dropped from the set (e.g. the PS5 touchpad) are removed from existing installs too.
+            lock (_lock)
+            {
+                foreach (var old in _icons.Where(i => IsBuiltIn(i.File) && !bundled.Contains(i.File)).ToList())
+                {
+                    _icons.Remove(old);
+                    try { System.IO.File.Delete(Path.Combine(Dir, old.File)); } catch { }
+                    PromptLog.Write($"Removed retired built-in icon {old.File}");
+                }
             }
             lock (_lock) SaveJson();
             settings.BundledIconsVersion = BundledVersion;
