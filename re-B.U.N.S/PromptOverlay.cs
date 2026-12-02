@@ -1364,7 +1364,7 @@ public sealed class PromptOverlayWindow : Window
     readonly Canvas _canvas = new() { IsHitTestVisible = false };
     PromptSnapshot _pending;
     int _posted;
-    string _lastSig, _layoutSig;
+    string _lastSig;
 
     // ---- Smooth motion: badges glide toward the latest tracked position at display refresh rate ----
     /// <summary>
@@ -1377,8 +1377,13 @@ public sealed class PromptOverlayWindow : Window
         public PadTarget Target;
         public double X, Y, U, W, TX, TY, PX, PY, VX, VY, StampMs, PStampMs, HDip;
         public bool HasPrev;
+        public FrameworkElement Badge;  // the label drawn for it
+        public string Key;              // what the badge shows (rebuilt when this changes)
+        public double Alpha;            // fade progress 0..1
+        public bool Dying;              // its prompt is gone: fading out, then removed
     }
-    readonly List<Motion> _motion = new();
+    readonly List<Motion> _motion = new(); // every label on screen, including ones fading out
+    const double FadeInMs = 120, FadeOutMs = 180;
     static double NowMs() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; // same clock as capture stamps
     double _lastFrameMs;
     bool _animating;
@@ -1478,12 +1483,12 @@ public sealed class PromptOverlayWindow : Window
 
     void Render(PromptSnapshot s)
     {
-        // Never Hide()/Show() between prompts: re-showing a transparent window flashes. Just clear the labels.
+        // Never Hide()/Show() between prompts: re-showing a transparent window flashes. Labels fade out instead.
         if (s.Hits.Length == 0 || s.TargetRect.IsEmpty)
         {
-            if (_canvas.Children.Count > 0) _canvas.Children.Clear();
-            _motion.Clear(); StopAnimating();
-            _lastSig = null; _layoutSig = null;
+            foreach (var m in _motion) m.Dying = true;
+            if (_motion.Count > 0) StartAnimating();
+            _lastSig = null;
             return;
         }
 
@@ -1498,6 +1503,8 @@ public sealed class PromptOverlayWindow : Window
         // Only move the window when the target actually moved.
         if (s.TargetRect != _placedRect)
         {
+            // labels are positioned inside the window: ones from the old spot would be misplaced -> drop them
+            _canvas.Children.Clear(); _motion.Clear();
             uint dpiBefore = OvNative.GetDpiForWindow(hwnd);
             OvNative.SetTopmostPx(hwnd, s.TargetRect);
             if (OvNative.GetDpiForWindow(hwnd) != dpiBefore) OvNative.SetTopmostPx(hwnd, s.TargetRect); // WM_DPICHANGED may have resized it
@@ -1508,7 +1515,8 @@ public sealed class PromptOverlayWindow : Window
         if (dpi < 24) dpi = VisualTreeHelper.GetDpi(this).PixelsPerInchX;
         double k = 96.0 / dpi, ppd = dpi / 96.0;
 
-        // Match each hit to the label already showing that button nearby (hits may come in any order).
+        // Match each hit to the label already showing that button nearby - including one that is fading out
+        // (a prompt missed for a moment fades straight back in from where it is instead of blinking).
         int n = s.Hits.Length;
         var match = new Motion[n];
         var used = new HashSet<Motion>();
@@ -1523,51 +1531,43 @@ public sealed class PromptOverlayWindow : Window
             }
             if (match[i] != null) used.Add(match[i]);
         }
-        // Label height: keep the current one while the icon size stays within 10% (the follower switching between
-        // neighbouring template sizes used to rebuild the label = a visible pop).
-        var hDips = new double[n];
+        foreach (var m in _motion) if (!used.Contains(m)) m.Dying = true; // prompt gone: fade out
+
         for (int i = 0; i < n; i++)
         {
+            var m = match[i];
+            // Label height: keep the current one while the icon size stays within 10% (the follower switching between
+            // neighbouring template sizes used to rebuild the label = a visible pop).
             double raw = Math.Max(22, s.Hits[i].Rect.Height * 1.05) * k;
-            var m = match[i];
-            hDips[i] = m != null && Math.Abs(raw - m.HDip) <= m.HDip * 0.10 ? m.HDip : Math.Round(raw * 2) / 2;
-        }
-
-        // Same labels in the same order: only feed the new positions to the existing badges.
-        string layoutSig = dpi + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{hDips[i]}:{labels[i].Text}"));
-        bool sameOrder = _canvas.Children.Count == n && _motion.Count == n;
-        for (int i = 0; sameOrder && i < n; i++) sameOrder = ReferenceEquals(match[i], _motion[i]);
-        if (layoutSig == _layoutSig && sameOrder)
-        {
-            for (int i = 0; i < n; i++) Measure(_motion[i], s.Hits[i], k);
-            StartAnimating();
-            return;
-        }
-        _layoutSig = layoutSig;
-
-        // Rebuild the badges; labels that already existed keep their motion (no jump, no lost velocity).
-        _canvas.Children.Clear();
-        var motions = new List<Motion>(n);
-        for (int i = 0; i < n; i++)
-        {
-            var (_, unmapped, keys, combo) = labels[i];
-            var badge = KeyIcons.Build(keys, hDips[i], unmapped, ppd, combo); // keycaps / mouse icons, centred on the icon
-            var m = match[i];
+            double hDip = m != null && Math.Abs(raw - m.HDip) <= m.HDip * 0.10 ? m.HDip : Math.Round(raw * 2) / 2;
             if (m == null)
             {
                 double cx = s.Hits[i].Cx * k, cy = s.Hits[i].Cy * k;
                 m = new Motion { Target = s.Hits[i].Target, X = cx, Y = cy, TX = cx, TY = cy, StampMs = s.Hits[i].Stamp * 1000.0 / Stopwatch.Frequency };
+                _motion.Add(m);
             }
             else Measure(m, s.Hits[i], k);
-            m.HDip = hDips[i];
-            Canvas.SetLeft(badge, m.X - badge.Width / 2);
-            Canvas.SetTop(badge, m.Y - badge.Height / 2);
-            _canvas.Children.Add(badge);
-            motions.Add(m);
+            m.Dying = false;
+
+            // (Re)build the badge only when what it shows changed; position, velocity and fade carry over.
+            var (text, unmapped, keys, combo) = labels[i];
+            string key = $"{dpi}|{hDip}|{text}|{unmapped}";
+            if (m.Badge == null || m.Key != key)
+            {
+                if (m.Badge != null) _canvas.Children.Remove(m.Badge);
+                m.Badge = KeyIcons.Build(keys, hDip, unmapped, ppd, combo); // keycaps / mouse icons, centred on the icon
+                m.Badge.Opacity = Ease(m.Alpha);
+                m.Key = key; m.HDip = hDip;
+                Canvas.SetLeft(m.Badge, m.X - m.Badge.Width / 2);
+                Canvas.SetTop(m.Badge, m.Y - m.Badge.Height / 2);
+                _canvas.Children.Add(m.Badge);
+            }
         }
-        _motion.Clear(); _motion.AddRange(motions);
         StartAnimating();
     }
+
+    /// <summary>Smoothstep: the fade starts and ends gently.</summary>
+    static double Ease(double a) => a * a * (3 - 2 * a);
 
     /// <summary>Feeds one new icon measurement (centre, capture time) into a label's motion state.</summary>
     static void Measure(Motion m, PromptHit hit, double k)
@@ -1629,9 +1629,16 @@ public sealed class PromptOverlayWindow : Window
         double dt = Math.Clamp(now - _lastFrameMs, 0, 100);
         _lastFrameMs = now;
         bool moving = false;
-        for (int i = 0; i < _motion.Count && i < _canvas.Children.Count; i++)
+        for (int i = _motion.Count - 1; i >= 0; i--)
         {
             var m = _motion[i];
+            if (m.Badge == null) { _motion.RemoveAt(i); continue; }
+            // fade in / out
+            if (m.Dying) m.Alpha = Math.Max(0, m.Alpha - dt / FadeOutMs);
+            else m.Alpha = Math.Min(1, m.Alpha + dt / FadeInMs);
+            if (m.Dying && m.Alpha <= 0) { _canvas.Children.Remove(m.Badge); _motion.RemoveAt(i); continue; }
+            m.Badge.Opacity = Ease(m.Alpha);
+            if (m.Dying || m.Alpha < 1) moving = true;
             // Extrapolate from the capture time to now (covers capture + processing + display latency), capped;
             // past the cap the target stops, so its velocity is no longer fed forward.
             double age = now - m.StampMs;
@@ -1640,7 +1647,7 @@ public sealed class PromptOverlayWindow : Window
             double px = m.TX + m.VX * la, py = m.TY + m.VY * la;
             Spring(ref m.X, ref m.U, px, lead ? m.VX : 0, dt);
             Spring(ref m.Y, ref m.W, py, lead ? m.VY : 0, dt);
-            var b = (FrameworkElement)_canvas.Children[i];
+            var b = m.Badge;
             Canvas.SetLeft(b, m.X - b.Width / 2); Canvas.SetTop(b, m.Y - b.Height / 2);
             if (Math.Abs(px - m.X) > 0.2 || Math.Abs(py - m.Y) > 0.2 || Math.Abs(m.U) + Math.Abs(m.W) > 0.002 || age < 150) moving = true;
         }
