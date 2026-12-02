@@ -103,7 +103,7 @@
 - Old, unreliable auto-switch methods (minimap / wanted-level reading, F toggle) and unused settings were removed — only the picture detector and your hotkeys switch scenarios now.
 
 ### 🍏 macOS (experimental, untested on a real Mac)
-The macOS app gets the new features under the **🧪 Experimental** button: scenario hotkeys (`F1`–`F4`, hold `fn`), the picture-based On Foot / Vehicles detector with the F-key trigger, the training sample recorder, the weapon wheel slot keys, and the button prompt overlay (same icon matching as Windows via the official OpenCvSharp macOS runtime, click-through window above fullscreen apps). The detector and overlay need the **Screen Recording** permission.
+The macOS app gets all of the new features under the **🧪 Experimental** button: scenario hotkeys (`F1`–`F4`, hold `fn`), the picture-based On Foot / Vehicles detector with the F-key trigger, the training sample recorder, the weapon wheel slot keys, stick hold and flick carry, and the button prompt overlay with the same keyboard / mouse icons and icon matching as Windows (official OpenCvSharp macOS runtime, click-through window above fullscreen apps), including teaching new icons with `F9`. The detector and overlay need the **Screen Recording** permission.
 
 | Feature | Windows | macOS |
 | :--- | :---: | :---: |
@@ -111,10 +111,10 @@ The macOS app gets the new features under the **🧪 Experimental** button: scen
 | Picture-based On Foot / Vehicles detector + F-key trigger | ✅ | 🧪 |
 | Training sample recorder | ✅ | 🧪 |
 | Weapon wheel slot keys | ✅ | 🧪 |
-| Button prompt overlay | ✅ | 🧪 (built-in icons, text keycaps) |
-| Teach new prompt icons (`F9`) | ✅ | — |
+| Button prompt overlay (keyboard / mouse icons) | ✅ | 🧪 |
+| Teach new prompt icons (`F9`) | ✅ | 🧪 |
 | Auto-switch to Aiming while holding right-click | ✅ | 🧪 |
-| Stick hold / flick carry | ✅ | — |
+| Stick hold (`Mouse 4`) / flick carry | ✅ | 🧪 |
 
 🧪 = experimental: builds and passes the automated macOS self-test, not yet tested by a player on a Mac.
 
@@ -128,8 +128,8 @@ The macOS app gets the new features under the **🧪 Experimental** button: scen
 | **macOS** | **`⌘ Command`** or **`` ` ``** | **Pause / Play Virtual Pad** (unlocks cursor to manage macOS apps/tabs) |
 | **Both** | **`F1` / `F2` / `F3` / `F4`** | **Switch Scenario** (`On Foot` / `Vehicles` / `Melee` / `Aiming`; hold `fn` on Mac) |
 | **Both** | **`1`–`8`** | **Weapon wheel slot** (when Weapon wheel slot keys is on) |
-| **Windows** | **`F9`** | **Teach** a new button-prompt icon to the overlay |
-| **Windows** | **`Mouse 4`** | **Stick hold** (hotwiring / key cloner) |
+| **Both** | **`F9`** | **Teach** a new button-prompt icon to the overlay |
+| **Both** | **`Mouse 4`** | **Stick hold** (hotwiring / key cloner) |
 | **Windows** | **`Ctrl + Alt + Backspace`** or **`Ctrl + Alt + Delete`** | **Emergency Stop** (disconnects the virtual controller immediately) |
 | **macOS** | **`Control + Option + Delete`** | **Emergency Stop** (disconnects the virtual controller immediately) |
 

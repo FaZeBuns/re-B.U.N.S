@@ -59,6 +59,7 @@ for sig, part in [
     ("void FollowLoop()", "FollowLoop"),
     ("bool FollowStep()", "FollowStep"),
     ("public void Dispose()\n    {\n        _stop = true;", "Dispose"),
+    ("public void Add(Drw.Bitmap crop, PadTarget target, int teachTargetHeight)", "AddIcon"),
 ]:
     body = replace_member(body, sig, parts[part])
 
@@ -76,7 +77,6 @@ for sig in [
     "void FreeFollowCapture()",
     "DesktopDup DupFor(Drw.Rectangle target)",
     "long GrabGray(Drw.Rectangle target, Drw.Rectangle area)",
-    "public void Add(Drw.Bitmap crop, PadTarget target, int teachTargetHeight)",
     "bool HudWanted =>",
     "static bool PictureSwitchOn =>",
     "public string HudStatus =>",

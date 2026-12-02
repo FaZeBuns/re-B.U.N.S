@@ -50,9 +50,6 @@ public sealed class MacPromptOverlayWindow : Window
     bool _animating;
     const double SpringOmega = 0.13, LeadMs = 35, BrakePx = 2, BrakeFactor = 0.3, SnapDip = 160;
 
-    static readonly IBrush BadgeBg = new SolidColorBrush(Color.FromArgb(0xE0, 0x1E, 0x0E, 0x26));
-    static readonly IBrush BadgeBorder = new SolidColorBrush(Color.FromRgb(0xF6, 0x87, 0xB3));
-    static readonly IBrush Amber = new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x57));
 
     public MacPromptOverlayWindow(Func<Profile> profile)
     {
@@ -125,44 +122,39 @@ public sealed class MacPromptOverlayWindow : Window
         catch (Exception ex) { PromptLog.Write("Overlay render failed", ex); }
     }
 
-    (string Text, bool Unmapped) LabelFor(PadTarget t, string scenario)
+    (string Text, bool Unmapped, List<string> Keys, bool Combo) LabelFor(PadTarget t, string scenario)
+    {
+        var (text, unmapped, keys) = BoundKeys(t, scenario);
+        if (!unmapped) return (text, false, keys, false);
+        // A stick direction with no key bound is done with the mouse (stick-hold key + move the mouse that way).
+        string dir = t switch
+        {
+            PadTarget.RStickUp or PadTarget.LStickUp => "Up", PadTarget.RStickDown or PadTarget.LStickDown => "Down",
+            PadTarget.RStickLeft or PadTarget.LStickLeft => "Left", PadTarget.RStickRight or PadTarget.LStickRight => "Right",
+            PadTarget.RStickRotate => "Rotate",
+            PadTarget.RStickUpDown => "UpDown",
+            _ => null
+        };
+        var stick = _profile()?.Mouse?.Stick ?? MouseStick.None;
+        bool right = t is PadTarget.RStickUp or PadTarget.RStickDown or PadTarget.RStickLeft or PadTarget.RStickRight or PadTarget.RStickRotate or PadTarget.RStickUpDown;
+        if (dir == null || stick == MouseStick.None || (stick == MouseStick.Right) != right) return (text, true, keys, false);
+        var combo = new List<string>();
+        string hold = MacAppSettings.Instance.HotkeyStickHold;
+        if (!string.IsNullOrWhiteSpace(hold)) combo.Add(hold);
+        combo.Add("MouseMove" + dir);
+        return (string.Join(" + ", combo), false, combo, true);
+    }
+
+    (string Text, bool Unmapped, List<string> Keys) BoundKeys(PadTarget t, string scenario)
     {
         var all = _profile()?.Bindings?.Where(b => b.Target == t && !string.IsNullOrEmpty(b.Input)).ToList() ?? new List<Binding>();
         static bool IsAll(Binding b) => string.IsNullOrEmpty(b.Scenario) || b.Scenario.Equals("All", StringComparison.OrdinalIgnoreCase);
         var set = all.Where(b => !IsAll(b) && b.Scenario.Equals(scenario, StringComparison.OrdinalIgnoreCase)).ToList();
         if (set.Count == 0) set = all.Where(IsAll).ToList();
         if (set.Any(b => b.Activator == KeyActivator.Regular)) set = set.Where(b => b.Activator == KeyActivator.Regular).ToList();
-        if (set.Count > 0)
-            return (string.Join(" / ", set.Select(b => InputNames.Pretty(b.Input)).Distinct(StringComparer.OrdinalIgnoreCase).Take(2)), false);
-        // A stick direction with no key bound is done with the mouse.
-        string dir = t switch
-        {
-            PadTarget.RStickUp or PadTarget.LStickUp => "↑", PadTarget.RStickDown or PadTarget.LStickDown => "↓",
-            PadTarget.RStickLeft or PadTarget.LStickLeft => "←", PadTarget.RStickRight or PadTarget.LStickRight => "→",
-            PadTarget.RStickRotate => "⟳", PadTarget.RStickUpDown => "↕", _ => null
-        };
-        var stick = _profile()?.Mouse?.Stick ?? MouseStick.None;
-        bool right = t is PadTarget.RStickUp or PadTarget.RStickDown or PadTarget.RStickLeft or PadTarget.RStickRight or PadTarget.RStickRotate or PadTarget.RStickUpDown;
-        if (dir != null && stick != MouseStick.None && (stick == MouseStick.Right) == right) return ("Mouse " + dir, false);
-        return ("?", true);
-    }
-
-    static Control Badge(string text, bool unmapped, double h)
-    {
-        var tb = new TextBlock
-        {
-            Text = text, FontWeight = FontWeight.ExtraBold, FontSize = Math.Max(10, h * 0.5),
-            Foreground = unmapped ? Amber : Brushes.White, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center
-        };
-        var b = new Border
-        {
-            Background = BadgeBg, BorderBrush = BadgeBorder, BorderThickness = new Thickness(1.5),
-            CornerRadius = new CornerRadius(h * 0.25), Padding = new Thickness(h * 0.25, 0), Height = h, MinWidth = h,
-            Child = tb, IsHitTestVisible = false
-        };
-        b.Measure(Size.Infinity);
-        b.Width = Math.Max(h, b.DesiredSize.Width);
-        return b;
+        if (set.Count == 0) return ("?", true, new List<string>());
+        var keys = set.Select(b => b.Input).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+        return (string.Join(" / ", keys), false, keys);
     }
 
     void Render(PromptSnapshot s)
@@ -200,7 +192,7 @@ public sealed class MacPromptOverlayWindow : Window
         var hDips = new double[n];
         for (int i = 0; i < n; i++)
         {
-            double raw = Math.Max(18, s.Hits[i].Rect.Height * 1.05) * k;
+            double raw = Math.Max(22, s.Hits[i].Rect.Height * 1.05) * k;
             var m = match[i];
             hDips[i] = m != null && Math.Abs(raw - m.HDip) <= m.HDip * 0.10 ? m.HDip : Math.Round(raw * 2) / 2;
         }
@@ -220,7 +212,8 @@ public sealed class MacPromptOverlayWindow : Window
         var motions = new List<Motion>(n);
         for (int i = 0; i < n; i++)
         {
-            var badge = Badge(labels[i].Text, labels[i].Unmapped, hDips[i]);
+            var (_, unmapped, keys, combo) = labels[i];
+            var badge = KeyIcons.Build(keys, hDips[i], unmapped, combo); // keycaps / mouse icons, centred on the icon
             var m = match[i];
             if (m == null)
             {

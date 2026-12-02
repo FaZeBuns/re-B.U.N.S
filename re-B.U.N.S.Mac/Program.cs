@@ -134,6 +134,39 @@ public static class Program
         if (late < 30000) throw new Exception($"Weapon wheel: stick not pointing right at slot 3 (got {late}).");
         Console.WriteLine($"Weapon wheel slot 3 -> {wheelBtn} held, stick {early} early / {late} once open ✓");
 
+        // 6b. Stick hold: the stick stays where the mouse put it (hotwiring: hold + move down)
+        Thread.Sleep(Math.Max(0, MacAppSettings.Instance.WeaponWheelHoldMs + 200)); // let the wheel pick finish
+        engine.StepTick(4.0);
+        engine.SimulateStickHoldForTest(true);
+        engine.SimulateInputForTest(0, false, mouseDx: 0, mouseDy: 400); // mouse down a lot
+        engine.StepTick(4.0);
+        for (int i = 0; i < 20; i++) engine.StepTick(4.0);           // mouse still: the stick must stay down
+        var sh = engine.Snapshot;
+        short shY = rebuns.Mouse.Stick == MouseStick.Left ? sh.LY : sh.RY;
+        if (shY > -30000) throw new Exception($"Stick hold: stick did not stay fully down (got {shY}).");
+        engine.SimulateStickHoldForTest(false);
+        for (int i = 0; i < 40; i++) engine.StepTick(4.0);
+        var sr = engine.Snapshot;
+        short srY = rebuns.Mouse.Stick == MouseStick.Left ? sr.LY : sr.RY;
+        if (Math.Abs((int)srY) > 2000) throw new Exception($"Stick hold: stick did not return to centre after release (got {srY}).");
+        Console.WriteLine($"Stick hold: stays at {shY} while held, back to {srY} on release ✓");
+
+        // 6c. Flick carry: a flick far beyond full stick keeps turning at full stick after the mouse stops
+        rebuns.Mouse.FlickCarryMs = 250;
+        engine.SimulateInputForTest(0, false, mouseDx: 4000, mouseDy: 0);
+        engine.StepTick(4.0);
+        int fullTicks = 0;
+        for (int i = 0; i < 60; i++)
+        {
+            engine.StepTick(4.0);
+            var fs = engine.Snapshot;
+            short fx = rebuns.Mouse.Stick == MouseStick.Left ? fs.LX : fs.RX;
+            if (fx > 30000) fullTicks++;
+        }
+        if (fullTicks < 5) throw new Exception($"Flick carry: no carried turn after a big flick ({fullTicks} full-stick ticks).");
+        for (int i = 0; i < 200; i++) engine.StepTick(4.0);
+        Console.WriteLine($"Flick carry: {fullTicks} extra full-stick ticks after the flick ✓");
+
         // 7. Scenario switching API
         engine.SetScenario(MacEngine.ScenarioVehicles);
         if (engine.CurrentScenario != MacEngine.ScenarioVehicles) throw new Exception("SetScenario did not switch.");
@@ -184,6 +217,17 @@ public static class Program
                 if (!found.Contains(t)) throw new Exception($"Prompt overlay did not find the {t} icon.");
             if (found.Length > placed.Length) throw new Exception("Prompt overlay found icons that are not there.");
             Console.WriteLine("Prompt overlay detection ✓");
+
+            // Teach: a crop saved as a new icon is stored and loads as a template
+            int before = store.Count;
+            var crop = new byte[40 * 30 * 4];
+            for (int i = 0; i < crop.Length; i += 4) { byte v = (byte)((i / 4) % 40 < 20 ? 230 : 30); crop[i] = crop[i + 1] = crop[i + 2] = v; crop[i + 3] = 255; }
+            store.Add(crop, 40, 30, PadTarget.RB, 2160);
+            var taught = store.Snapshot().Last();
+            if (store.Count != before + 1 || !File.Exists(PromptIconStore.PathOf(taught))) throw new Exception("Teach: the taught icon was not saved.");
+            using var back = OpenCvSharp.Cv2.ImRead(PromptIconStore.PathOf(taught), OpenCvSharp.ImreadModes.Unchanged);
+            if (back.Width != 40 || back.Height != 30) throw new Exception($"Teach: saved icon is {back.Width}x{back.Height}, expected 40x30.");
+            Console.WriteLine($"Teach: icon saved as {taught.File} ({back.Width}x{back.Height}, {back.Channels()} ch) ✓");
         }
         finally
         {
@@ -213,6 +257,8 @@ public class MacAppSettings
     public string HotkeyMelee { get; set; } = "F3";
     public string HotkeyAiming { get; set; } = "F4";
     public bool AutoSwitchAimOnRightClick { get; set; } = false;
+    public string HotkeyStickHold { get; set; } = "Mouse4";  // hold: the mouse places the stick and it stays (hotwiring / key cloner)
+    public string HotkeyTeach { get; set; } = "F9";          // teach a new button-prompt icon to the overlay
 
     // Weapon wheel slot keys
     public bool WeaponWheelKeys { get; set; } = false;
@@ -622,6 +668,7 @@ public class MacMainWindow : Window
             _ovWin = new MacPromptOverlayWindow(() => _cur);
             _prompt = new PromptDetector(_engine, _icons, s => _ovWin.Post(s));
             if (MacAppSettings.Instance.OverlayEnabled) _ovWin.Show();
+            _engine.TeachRequested += () => Dispatcher.UIThread.Post(BeginTeach);
         }
         catch (Exception ex) { PromptLog.Write("Button prompt overlay failed to start", ex); _overlayError = ex.Message; }
         Closed += (_, _) => { _prompt?.Dispose(); _ovWin?.Close(); _detector.Dispose(); _engine.Dispose(); };
@@ -947,6 +994,38 @@ public class MacMainWindow : Window
 
     // ================= Experimental features (ported from Windows, untested on a real Mac) =================
     Window _expWin;
+    MacPromptTeachWindow _teachWin;
+    string _teachNote = "";
+
+    /// <summary>Teach hotkey: freeze the game display and let the user cut out a new button-prompt icon.</summary>
+    void BeginTeach()
+    {
+        if (_teachWin != null || _icons == null) return;
+        try
+        {
+            int disp = MacAppSettings.Instance.DetectorDisplay;
+            if (!MacScreen.HasPermission()) { _teachNote = "Teach needs the Screen Recording permission."; MacScreen.RequestPermission(); return; }
+            if (!MacScreen.DisplayPixels(disp, out var rect, out _)) { _teachNote = "Teach failed — display not found."; return; }
+            var frame = new byte[rect.Width * rect.Height * 4];
+            if (!MacScreen.CaptureArea(disp, rect, frame)) { _teachNote = "Teach failed — screen capture failed."; return; }
+            _engine.Unlock(); // free the mouse so the user can drag a rectangle
+            var win = new MacPromptTeachWindow(frame, rect.Width, rect.Height, disp, _cur?.ControllerType ?? ControllerType.Xbox, (target, crop, w, h) =>
+            {
+                _icons.Add(crop, w, h, target, rect.Height);
+                _teachNote = $"Saved {ControllerNames.ButtonName(target, _cur?.ControllerType ?? ControllerType.Xbox)} icon.";
+            });
+            _teachWin = win;
+            win.Closed += (_, _) => _teachWin = null;
+            win.Show();
+            win.Activate();
+        }
+        catch (Exception ex)
+        {
+            _teachWin = null;
+            PromptLog.Write("Teach failed", ex);
+            _teachNote = "Teach failed: " + ex.Message;
+        }
+    }
 
     void ShowExperimentalWindow()
     {
@@ -1044,6 +1123,31 @@ public class MacMainWindow : Window
         sp.Children.Add(scoreLbl); sp.Children.Add(scoreSlider);
         var ovStatus = new TextBlock { Foreground = new SolidColorBrush(Color.Parse("#3DDC97")), FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap };
         sp.Children.Add(ovStatus);
+        Note("Teach a prompt the overlay doesn't know: with the pad running, press the teach key while the prompt is on screen (or use the button below and switch to the game within 3 s), drag a box around the icon and pick its button.");
+        sp.Children.Add(Row("Teach key", KeyButton(() => s.HotkeyTeach, v => s.HotkeyTeach = v)));
+        var teachBtn = MakeGtaButton("Teach in 3 s", false);
+        teachBtn.Click += async (_, _) =>
+        {
+            for (int n = 3; n > 0; n--) { teachBtn.Content = $"Teach in {n}…"; await Task.Delay(1000); }
+            teachBtn.Content = "Teach in 3 s";
+            BeginTeach();
+        };
+        sp.Children.Add(teachBtn);
+
+        // Stick hold & flick carry
+        Head("STICK HOLD & FLICKS");
+        Note("Stick hold: while the key is held, the mouse moves the stick like your thumb and it stays there instead of springing back. Hotwiring: hold it and move the mouse down. Key cloner: hold it and move the mouse in circles.");
+        sp.Children.Add(Row("Stick hold key", KeyButton(() => s.HotkeyStickHold, v => s.HotkeyStickHold = v)));
+        Note("Flick carry: a fast mouse flick turns as far as the mouse moved, even though the game caps turning speed at full stick (0 = off).");
+        var flickLbl = new TextBlock { Text = $"Flick carry: {_cur.Mouse.FlickCarryMs:0} ms", Foreground = Brushes.White };
+        var flickSlider = new Slider { Minimum = 0, Maximum = 1000, Value = _cur.Mouse.FlickCarryMs, Width = 260 };
+        flickSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != RangeBase.ValueProperty) return;
+            _cur.Mouse.FlickCarryMs = Math.Round(flickSlider.Value / 10) * 10;
+            flickLbl.Text = $"Flick carry: {_cur.Mouse.FlickCarryMs:0} ms"; _cur.Save();
+        };
+        sp.Children.Add(flickLbl); sp.Children.Add(flickSlider);
 
         // Weapon wheel
         Head("WEAPON WHEEL SLOT KEYS");
@@ -1087,7 +1191,8 @@ public class MacMainWindow : Window
         t.Tick += (_, _) =>
         {
             detStatus.Text = $"Scenario: {_engine.CurrentScenario}   ·   Detector: {_detector.Status}";
-            ovStatus.Text = "Overlay: " + (_overlayError != null ? "failed to start: " + _overlayError : _prompt?.StatusText() ?? "unavailable");
+            ovStatus.Text = "Overlay: " + (_overlayError != null ? "failed to start: " + _overlayError : _prompt?.StatusText() ?? "unavailable")
+                + (_teachNote.Length > 0 ? "   ·   " + _teachNote : "");
             permBtn.Content = MacScreen.HasPermission() ? "✓ Screen Recording allowed" : "⚠ Allow Screen Recording";
         };
         t.Start();
