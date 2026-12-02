@@ -1017,7 +1017,7 @@ public sealed class PromptDetector : IDisposable
                 union = union.IsEmpty ? roi : Drw.Rectangle.Union(union, roi);
             }
         }
-        if (_trkRois.Count == 0) return true;
+        if (_trkRois.Count == 0) { FTrace("S,norois"); return true; }
 
         var wc = Volatile.Read(ref _wcap);
         if (wc != null && !wc.Closed && wc.FrameId > 0)
@@ -1025,13 +1025,15 @@ public sealed class PromptDetector : IDisposable
             // Window capture: read the area around all labels as soon as the window has a new frame.
             if (_dup != null) FreeFollowCapture();
             if (_wcSeenReset) { _wcSeenReset = false; _wcSeen = -1; }
-            if (!wc.Grab(union, _trkGray, _wcSeen, 25, out long id, out long wstamp)) return true;
+            if (!wc.Grab(union, _trkGray, _wcSeen, 25, out long id, out long wstamp)) { FTrace("S,nograb"); return true; }
             _wcSeen = id;
-            if (_trkGray.Width != union.Width || _trkGray.Height != union.Height) return true;
+            if (_trkGray.Width != union.Width || _trkGray.Height != union.Height) { FTrace($"S,size,{_trkGray.Width}x{_trkGray.Height},{union.Width}x{union.Height}"); return true; }
+            FTrace($"S,wgc,{id}");
             lock (_sync) FollowAll(r, union, thrKeep, wstamp);
             return true;
         }
 
+        FTrace(wc == null ? "S,nowgc" : $"S,wgcnotready,{wc.Closed},{wc.FrameId}");
         var dup = DupFor(r);
         if (dup != null)
         {
@@ -1157,6 +1159,7 @@ public sealed class PromptDetector : IDisposable
             by = roi.Y + (loc.Y + sy + st.Img.Height / 2.0) / k;
         }
         if (tr.Tpl != null && IsRDisc(tr.Tpl)) thrKeep = Math.Max(thrKeep, RDiscKeep);
+        FTrace(string.Create(CultureInfo.InvariantCulture, $"W,{tr.Target},{bestScore:F3},{thrKeep:F2},{bx:F1},{by:F1},{(bestSt == null ? 0 : sizes.Length)}"));
         if (bestSt == null || bestScore < thrKeep) return; // not found: the label holds for HoldMs, the next full scan decides
         double kk = bestSt.FullRes ? 1.0 : ScanScale;
         int w = (int)Math.Round(bestSt.Img.Width / kk), h = (int)Math.Round(bestSt.Img.Height / kk);
@@ -1180,6 +1183,14 @@ public sealed class PromptDetector : IDisposable
         if (p.Y > 0 && p.Y < res.Height - 1)
             dy = Fit(res.At<float>(p.Y - 1, p.X), res.At<float>(p.Y, p.X), res.At<float>(p.Y + 1, p.X));
         return (dx, dy);
+    }
+
+    /// <summary>Follower diagnostics for the label trace (only while a trace records).</summary>
+    public static readonly System.Collections.Concurrent.ConcurrentQueue<string> FollowTrace = new();
+    static void FTrace(string what)
+    {
+        if (!WindowCapture.TraceArrivals) return;
+        FollowTrace.Enqueue(string.Create(CultureInfo.InvariantCulture, $"{Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency:F2},{what}"));
     }
 
     void PublishIfChanged(Drw.Rectangle r)
@@ -1625,6 +1636,7 @@ public sealed class PromptOverlayWindow : Window
     {
         if (_trace != null) return; // already recording: a second click must not throw away what was recorded
         while (WindowCapture.Arrivals.TryDequeue(out _)) { }
+        while (PromptDetector.FollowTrace.TryDequeue(out _)) { }
         _trace = new StringBuilder("kind,t_ms,i,a,b,c,d,e\n");
         _traceUntil = NowMs() + seconds * 1000.0;
         WindowCapture.TraceArrivals = true;
@@ -1638,11 +1650,13 @@ public sealed class PromptOverlayWindow : Window
     void TraceTick(double now)
     {
         if (_trace == null) return;
+        while (PromptDetector.FollowTrace.TryDequeue(out string fl)) _trace.Append("T,").Append(fl).Append('\n');
         while (WindowCapture.Arrivals.TryDequeue(out long a))
             _trace.Append(CultureInfo.InvariantCulture, $"A,{a * 1000.0 / Stopwatch.Frequency:F2}\n");
         if (now < _traceUntil) return;
         WindowCapture.TraceArrivals = false;
-        try { File.WriteAllText(TracePath, _trace.ToString()); PromptLog.Write("Label trace saved: " + TracePath); }
+        string path = Path.Combine(Path.GetDirectoryName(TracePath)!, $"label-trace-{DateTime.Now:yyyyMMdd-HHmmss}.csv");
+        try { File.WriteAllText(path, _trace.ToString()); PromptLog.Write("Label trace saved: " + path); }
         catch (Exception ex) { PromptLog.Write("Label trace save failed", ex); }
         _trace = null;
     }
