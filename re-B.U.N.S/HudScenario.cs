@@ -71,6 +71,22 @@ public sealed class HudScenario : IDisposable
 
     static int RedPixels(Cv.Mat bgra) => PolicePixels(bgra, blueToo: false);
 
+    /// <summary>Best match of the star's edge shape in the star slot (0..1), whatever its colour or fill.</summary>
+    double StarShape(Cv.Mat bgra)
+    {
+        if (_starTpl == null || bgra.Width <= _starTpl.Width + 1 || bgra.Height <= _starTpl.Height + 1) return 0;
+        Cv.Cv2.CvtColor(bgra, _starGray, Cv.ColorConversionCodes.BGRA2GRAY);
+        _starGray.ConvertTo(_starGray, Cv.MatType.CV_32F);
+        Cv.Cv2.Sobel(_starGray, _gx, Cv.MatType.CV_32F, 1, 0, 3);
+        Cv.Cv2.Sobel(_starGray, _gy, Cv.MatType.CV_32F, 0, 1, 3);
+        Cv.Cv2.Magnitude(_gx, _gy, _starEdge);
+        Cv.Cv2.GaussianBlur(_starEdge, _starEdge, new Cv.Size(3, 3), 0);
+        PromptDetector.MaskedMatchPublic(_starEdge, _starTpl, _starMask, _starRes);
+        PromptDetector.SanitizePublic(_starRes);
+        Cv.Cv2.MinMaxLoc(_starRes, out _, out double max);
+        return max;
+    }
+
     /// <summary>Saturated red pixels (and with <paramref name="blueToo"/> also blue: the compass bar flashes red / blue).</summary>
     static int PolicePixels(Cv.Mat bgra, bool blueToo)
     {
@@ -86,6 +102,11 @@ public sealed class HudScenario : IDisposable
     }
 
     readonly Cv.Mat _arrow, _money;     // 1080p templates (gray)
+    readonly Cv.Mat _starSil;           // wanted-star silhouette (255 = star), 1080p, 5 px margin
+    Cv.Mat _starTpl, _starMask, _starGray = new(), _starEdge = new(), _gx = new(), _gy = new(), _starRes = new();
+    // Star SHAPE (edges), any fill: red / white / grey filled or a white outline. Measured on the real star shape drawn
+    // on game backgrounds and plain sky: 0.54-0.98; normal captures (incl. the D-pad money icons there): <= 0.38.
+    const double WantedStarShape = 0.5;
     Cv.Mat _arrowS, _arrowM, _moneyS, _moneyM, _res = new();
     int _scaledFor = -1;
     string _stable;                     // last stable state: "vehicle" / "foot" (null = unknown yet)
@@ -97,6 +118,7 @@ public sealed class HudScenario : IDisposable
     public HudScenario()
     {
         _arrow = Load("Hud/arrow.png");
+        _starSil = Load("Hud/star.png");
         _money = Load("Hud/money.png");
     }
 
@@ -117,6 +139,22 @@ public sealed class HudScenario : IDisposable
         _arrowM = Discs(_arrowS.Width, _arrowS.Height, s, (13, 13, 10));
         _moneyS = Resize(_money, s);
         _moneyM = Discs(_moneyS.Width, _moneyS.Height, s, (14, 16, 12), (14, 55, 12));
+        // star: edge template = the silhouette's ~2 px contour (blurred, float), mask = star plus a small margin
+        _starTpl?.Dispose(); _starMask?.Dispose();
+        using (var sil = new Cv.Mat())
+        using (var contour = new Cv.Mat())
+        using (var k3 = Cv.Cv2.GetStructuringElement(Cv.MorphShapes.Rect, new Cv.Size(3, 3)))
+        {
+            Cv.Cv2.Resize(_starSil, sil, new Cv.Size(Math.Max(8, (int)Math.Round(_starSil.Width * s)), Math.Max(8, (int)Math.Round(_starSil.Height * s))), 0, 0, Cv.InterpolationFlags.Nearest);
+            Cv.Cv2.MorphologyEx(sil, contour, Cv.MorphTypes.Gradient, k3);
+            _starTpl = new Cv.Mat();
+            contour.ConvertTo(_starTpl, Cv.MatType.CV_32F);
+            Cv.Cv2.GaussianBlur(_starTpl, _starTpl, new Cv.Size(3, 3), 0);
+            int d = Math.Max(3, (int)Math.Round(7 * s)) | 1;
+            using var kd = Cv.Cv2.GetStructuringElement(Cv.MorphShapes.Rect, new Cv.Size(d, d));
+            _starMask = new Cv.Mat();
+            Cv.Cv2.Dilate(sil, _starMask, kd);
+        }
         _scaledFor = h;
     }
 
@@ -157,11 +195,13 @@ public sealed class HudScenario : IDisposable
 
         long now = Environment.TickCount64;
         var bar = barBgra != null && !barBgra.Empty() ? BarColour(barBgra, s) : (0.0, 1.0);
-        int star = starBgra != null && !starBgra.Empty() ? RedPixels(starBgra) : 0;
+        bool haveStar = starBgra != null && !starBgra.Empty();
+        int star = haveStar ? RedPixels(starBgra) : 0;
+        double shape = haveStar ? StarShape(starBgra) : 0;
         bool barWanted = bar.Item1 >= WantedBarBand && bar.Item2 <= WantedBarOutsideMax;
-        if (barWanted || star >= WantedStarPixels1080 * s * s)
+        if (barWanted || star >= WantedStarPixels1080 * s * s || shape >= WantedStarShape)
         {
-            if (!_wantedLogged) { _wantedLogged = true; PromptLog.Write($"HUD: wanted level seen (compass bar {bar.Item1:P0} red/blue, around it {bar.Item2:P0}; red star {star} px) - auto-switch paused, F in Vehicles = On Foot"); }
+            if (!_wantedLogged) { _wantedLogged = true; PromptLog.Write($"HUD: wanted level seen (compass bar {bar.Item1:P0} red/blue, around it {bar.Item2:P0}; red star {star} px; star shape {shape:F2}) - auto-switch paused, F in Vehicles = On Foot"); }
             _wantedUntil = now + WantedHoldMs;
         }
         else if (_wantedLogged && now >= _wantedUntil) { _wantedLogged = false; PromptLog.Write("HUD: wanted level over - auto-switch resumes"); }
@@ -208,6 +248,7 @@ public sealed class HudScenario : IDisposable
 
     public void Dispose()
     {
+        _starSil.Dispose(); _starTpl?.Dispose(); _starMask?.Dispose(); _starGray.Dispose(); _starEdge.Dispose(); _gx.Dispose(); _gy.Dispose(); _starRes.Dispose();
         _arrow.Dispose(); _money.Dispose(); _res.Dispose();
         _arrowS?.Dispose(); _arrowM?.Dispose(); _moneyS?.Dispose(); _moneyM?.Dispose();
     }
