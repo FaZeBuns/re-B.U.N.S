@@ -87,6 +87,7 @@
 ### 🏷️ Button Prompt Overlay (Windows)
 - Shows **your keyboard / mouse key** right on top of GTA 6's on-screen controller prompts (`A`, `✕`, `LB`, D-pad, `L3/R3`, stick prompts…), drawn as real key / mouse icons.
 - Reads the game window directly (Windows Graphics Capture) and labels follow moving prompts smoothly; works on bright surfaces (ATM screens, shop menus) and 1080p streams.
+- Built-in icons for **both Xbox and PlayStation 5** prompts (`A/B/X/Y` and `✕/○/□/△`, bumpers, triggers, sticks, D-pad, View/Menu and Touchpad/Options).
 - **Teach hotkey (`F9`)** captures a new prompt icon the overlay doesn't know yet.
 - Visible in **Discord / OBS** screen shares while it reads the game window. All overlay settings live on their own **OVERLAY** tab.
 

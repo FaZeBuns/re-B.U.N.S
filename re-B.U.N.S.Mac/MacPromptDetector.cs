@@ -71,7 +71,7 @@ public sealed class PromptIconStore
     }
 
     /// <summary>Bump when the icons in re-B.U.N.S/PromptIcons change so existing installs get the new set.</summary>
-    public const int BundledVersion = 4; // 2: L3/R3 re-cut with their arrow; 3: right stick down (hotwiring) + rotate (key cloner); 4: right stick up/down (scrolling)
+    public const int BundledVersion = 5; // 2: L3/R3 re-cut with their arrow; 3: right stick down (hotwiring) + rotate (key cloner); 4: right stick up/down (scrolling); 5: PlayStation 5 glyphs (gta6menu_ps_*)
     const int BundledTeachHeight = 2160; // the built-in icons were cut from a 3840x2160 capture
 
     /// <summary>

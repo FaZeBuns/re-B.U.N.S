@@ -33,6 +33,31 @@ public static class Program
         if (args.Any(a => a.Equals("--self-test", StringComparison.OrdinalIgnoreCase)))
             return RunSelfTest();
 
+        // --scan-prompts <image...>: which button prompts the overlay detector finds in saved screenshots
+        int si = Array.FindIndex(args, a => a.Equals("--scan-prompts", StringComparison.OrdinalIgnoreCase));
+        if (si >= 0)
+        {
+            MacAppSettings.ReadOnly = true;
+            string dir = Path.Combine(Path.GetTempPath(), "rebuns-scan-icons-" + Environment.ProcessId);
+            PromptIconStore.DirOverride = dir;
+            try
+            {
+                var store = new PromptIconStore();
+                MacAppSettings.Instance.BundledIconsVersion = 0;
+                store.InstallBundled();
+                using var eng = new MacEngine();
+                using var pd = new PromptDetector(eng, store, _ => { });
+                foreach (var f in args.Skip(si + 1))
+                {
+                    using var g = OpenCvSharp.Cv2.ImRead(f, OpenCvSharp.ImreadModes.Grayscale);
+                    var found = pd.ScanFrameForTest(g);
+                    Console.WriteLine($"{Path.GetFileName(f)}\t{string.Join(",", found.OrderBy(t => t.ToString()))}");
+                }
+            }
+            finally { try { Directory.Delete(dir, true); } catch { } }
+            return 0;
+        }
+
         // --classify <image...>: vehicle probability for saved screenshots (checks the detector without playing)
         int ci = Array.FindIndex(args, a => a.Equals("--classify", StringComparison.OrdinalIgnoreCase));
         if (ci >= 0)
