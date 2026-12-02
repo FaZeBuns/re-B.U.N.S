@@ -112,7 +112,7 @@ public partial class MainWindow
         row.Children.Add(combo);
         row.Children.Add(refresh);
         c.Children.Add(row);
-        c.Children.Add(Hint("Playing on play.xbox.com? Pick that browser window. Windows on top of it then don't matter, and Discord / OBS screen shares show the labels (share your screen, not the browser window)."));
+        c.Children.Add(Hint("Pick the window your game or stream plays in (Xbox app, PS Remote Play, a browser …). Windows on top of it then don't matter, and Discord / OBS screen shares show the labels (share your whole screen, not just that window)."));
         var borderBtn = new Button
         {
             Content = "Hide the yellow border around the game window…", HorizontalAlignment = HorizontalAlignment.Left,
