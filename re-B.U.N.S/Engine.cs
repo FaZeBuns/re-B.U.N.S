@@ -508,6 +508,7 @@ public sealed class Engine : IDisposable
             {
                 CurrentScenario = "On Foot";
                 StateChanged?.Invoke();
+                PromptLog.Write("HUD: F while wanted in Vehicles -> On Foot");
             }
 
             // Optional: Auto-toggle On Foot <-> Vehicles when tapping F (Enter / Exit Vehicle)

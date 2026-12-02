@@ -764,16 +764,16 @@ public sealed class PromptDetector : IDisposable
     /// <summary>What the HUD check sees right now ("" when off).</summary>
     public string HudStatus => HudWanted ? (_hud?.Seen ?? "") : "";
 
-    readonly Cv.Mat _starBgra = new();
+    readonly Cv.Mat _starBgra = new(), _barBgra = new();
 
     void CheckHud()
     {
         if (!HudWanted) { _hud?.Reset(); _engine.WantedExitOnF = false; return; }
         try
         {
-            var star = HudScenario.StarArea(_gray.Width, _gray.Height);
-            bool haveStar = ReadColor(star, _starBgra);
-            (_hud ??= new HudScenario()).Update(_gray, haveStar ? _starBgra : null, _engine);
+            bool haveStar = ReadColor(HudScenario.StarArea(_gray.Width, _gray.Height), _starBgra);
+            bool haveBar = ReadColor(HudScenario.BarArea(_gray.Width, _gray.Height), _barBgra);
+            (_hud ??= new HudScenario()).Update(_gray, haveBar ? _barBgra : null, haveStar ? _starBgra : null, _engine);
         }
         catch (Exception ex) { PromptLog.Write("HUD scenario check failed", ex); }
     }

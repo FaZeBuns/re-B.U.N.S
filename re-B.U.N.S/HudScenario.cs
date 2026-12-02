@@ -19,8 +19,11 @@ public sealed class HudScenario : IDisposable
     const double ArrowOn = 0.65, ArrowOff = 0.50, MoneyOn = 0.70;
     const int VehicleFrames = 2, FootFrames = 5; // consecutive checks (~5/s) before a change counts
     // Wanted level: the minimap stays visible on foot (dark red), so the minimap can't tell driving from walking.
-    // Detected by the filled red star in the top-right star slot: 45 red pixels on wanted captures, 0-5 otherwise.
-    const int WantedRedPixels1080 = 20, WantedHoldMs = 3000;
+    // Detected by colour (either is enough): the compass bar at the top turns red (3768 red pixels on a wanted
+    // capture, 0 on every other), and the filled red star in the top-right star slot (100 vs 0-5).
+    const int WantedStarPixels1080 = 20, WantedHoldMs = 3000;
+    const double WantedBarBand = 0.35, WantedBarOutsideMax = 0.15;
+    bool _wantedLogged;
     long _wantedUntil;      // TickCount64: treat as wanted until then (stars flash while evading)
     bool _enforceNext;      // after a wanted level: the next stable reading sets the scenario even if unchanged
 
@@ -31,14 +34,53 @@ public sealed class HudScenario : IDisposable
         return new System.Drawing.Rectangle((int)(w - 72 * s), (int)(20 * s), Math.Max(4, (int)(52 * s)), Math.Max(4, (int)(46 * s)));
     }
 
-    static int RedPixels(Cv.Mat bgra)
+    /// <summary>
+    /// The compass bar at the top centre plus a few rows above and below it (target-relative px). While wanted the bar
+    /// (rows 31-37 at 1080p) flashes red / blue; the rows around it stay uncoloured - daytime sky colours them all.
+    /// </summary>
+    public static System.Drawing.Rectangle BarArea(int w, int h)
+    {
+        double s = h / 1080.0;
+        return new System.Drawing.Rectangle((int)(w / 2.0 - 280 * s), (int)(22 * s), Math.Max(4, (int)(560 * s)), Math.Max(8, (int)(25 * s)));
+    }
+
+    /// <summary>
+    /// Fraction of red/blue pixels in the bar's rows and in the rows just above / below it.
+    /// Measured: wanted 0.96 / 0.00 (red, and recoloured blue); normal captures 0 / 0; blue sky 1.00 / 1.00.
+    /// </summary>
+    static (double Band, double Outside) BarColour(Cv.Mat bgra, double s)
+    {
+        int rows = bgra.Height;
+        int b0 = (int)Math.Round(9 * s), b1 = Math.Min(rows, (int)Math.Round(16 * s)); // rows 31..37 at 1080p
+        int aEnd = (int)Math.Round(6 * s), c0 = (int)Math.Round(19 * s);                  // 22..27 and 41..46
+        int band = 0, bandN = 0, outside = 0, outN = 0;
+        for (int y = 0; y < rows; y++)
+        {
+            bool inBand = y >= b0 && y < b1, inOut = y < aEnd || y >= c0;
+            if (!inBand && !inOut) continue;
+            for (int x = 0; x < bgra.Width; x++)
+            {
+                var p = bgra.At<Cv.Vec4b>(y, x);
+                bool c = (p.Item2 > 100 && p.Item2 - p.Item1 > 45 && p.Item2 - p.Item0 > 35) ||
+                         (p.Item0 > 100 && p.Item0 - p.Item2 > 45 && p.Item0 - p.Item1 > 20);
+                if (inBand) { bandN++; if (c) band++; } else { outN++; if (c) outside++; }
+            }
+        }
+        return (bandN == 0 ? 0 : band / (double)bandN, outN == 0 ? 1 : outside / (double)outN);
+    }
+
+    static int RedPixels(Cv.Mat bgra) => PolicePixels(bgra, blueToo: false);
+
+    /// <summary>Saturated red pixels (and with <paramref name="blueToo"/> also blue: the compass bar flashes red / blue).</summary>
+    static int PolicePixels(Cv.Mat bgra, bool blueToo)
     {
         int n = 0;
         for (int y = 0; y < bgra.Height; y++)
             for (int x = 0; x < bgra.Width; x++)
             {
                 var p = bgra.At<Cv.Vec4b>(y, x); // B, G, R, A
-                if (p.Item2 > 110 && p.Item2 - p.Item1 > 55 && p.Item2 - p.Item0 > 45) n++;
+                if (p.Item2 > 100 && p.Item2 - p.Item1 > 45 && p.Item2 - p.Item0 > 35) n++;           // red
+                else if (blueToo && p.Item0 > 100 && p.Item0 - p.Item2 > 45 && p.Item0 - p.Item1 > 20) n++; // blue
             }
         return n;
     }
@@ -107,14 +149,22 @@ public sealed class HudScenario : IDisposable
     }
 
     /// <summary>One check on a full game frame (gray, target resolution). Switches the engine's scenario on a stable change.</summary>
-    public void Update(Cv.Mat gray, Cv.Mat starBgra, Engine engine)
+    public void Update(Cv.Mat gray, Cv.Mat barBgra, Cv.Mat starBgra, Engine engine)
     {
         if (gray == null || gray.Empty() || gray.Height < 200) return;
         Scale(gray.Height);
         double s = gray.Height / 1080.0, slack = 22 * s;
 
         long now = Environment.TickCount64;
-        if (starBgra != null && !starBgra.Empty() && RedPixels(starBgra) >= WantedRedPixels1080 * s * s) _wantedUntil = now + WantedHoldMs;
+        var bar = barBgra != null && !barBgra.Empty() ? BarColour(barBgra, s) : (0.0, 1.0);
+        int star = starBgra != null && !starBgra.Empty() ? RedPixels(starBgra) : 0;
+        bool barWanted = bar.Item1 >= WantedBarBand && bar.Item2 <= WantedBarOutsideMax;
+        if (barWanted || star >= WantedStarPixels1080 * s * s)
+        {
+            if (!_wantedLogged) { _wantedLogged = true; PromptLog.Write($"HUD: wanted level seen (compass bar {bar.Item1:P0} red/blue, around it {bar.Item2:P0}; red star {star} px) - auto-switch paused, F in Vehicles = On Foot"); }
+            _wantedUntil = now + WantedHoldMs;
+        }
+        else if (_wantedLogged && now >= _wantedUntil) { _wantedLogged = false; PromptLog.Write("HUD: wanted level over - auto-switch resumes"); }
         if (now < _wantedUntil)
         {
             // Wanted: the minimap shows on foot too, so the rule is paused (the scenario stays; F1-F4 still work).
@@ -154,7 +204,7 @@ public sealed class HudScenario : IDisposable
     }
 
     /// <summary>Forget the stable state (pad unlocked / feature turned off).</summary>
-    public void Reset() { _stable = null; _pending = null; _pendingCount = 0; Seen = ""; _wantedUntil = 0; _enforceNext = false; }
+    public void Reset() { _stable = null; _pending = null; _pendingCount = 0; Seen = ""; _wantedUntil = 0; _enforceNext = false; _wantedLogged = false; }
 
     public void Dispose()
     {
