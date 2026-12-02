@@ -1661,10 +1661,8 @@ public partial class MainWindow : Window
 
     // ================= Tab 2 & Tab 5: Controller/Mouse & Updates Panels =================
     // ================= Hotkeys panel (KEYBOARD & MOUSE tab) =================
-    ComboBox _unlockCombo;
     string _hkMsg = "";
 
-    static string[] UnlockItems() => new[] { $"Tap {LockKeysText()} to lock / unlock", $"Hold {LockKeysText()} to unlock while held" };
 
     void HkApply()
     {
@@ -1672,11 +1670,7 @@ public partial class MainWindow : Window
         s.Save();
         _engine.ReloadHotkeys();
         BuildHotkeysPanel();
-        if (_unlockCombo != null && _cur != null)
-        {
-            _unlockCombo.ItemsSource = UnlockItems();
-            _unlockCombo.SelectedIndex = (int)_cur.UnlockMode;
-        }
+
         RefreshFooter();
         RefreshKeyboardCaps();
         BuildKeyInspector();
@@ -1848,120 +1842,6 @@ public partial class MainWindow : Window
         AddSlider(c2, "Flick carry (ms) — fast flicks keep turning until the camera catches up (0 = off)", 0, 500, p.Mouse.FlickCarryMs, v => p.Mouse.FlickCarryMs = v);
         AddCheck(c2, "Invert vertical look", p.Mouse.InvertY, v => p.Mouse.InvertY = v);
 
-        // Lock & game focus
-        Card(sp, "LOCK & GAME FOCUS", out var c1);
-        c1.Children.Add(Label("Lock key"));
-        var um = new ComboBox
-        {
-            ItemsSource = UnlockItems(),
-            SelectedIndex = (int)p.UnlockMode, Width = 380, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8)
-        };
-        um.SelectionChanged += (_, _) => { if (um.SelectedIndex >= 0) p.UnlockMode = (UnlockMode)um.SelectedIndex; };
-        _unlockCombo = um;
-        c1.Children.Add(um);
-
-        AddCheck(c1, "Keep unbound keys from reaching the game while locked", p.BlockUnmappedKeys, v => p.BlockUnmappedKeys = v);
-        AddCheck(c1, "Pause remapping when none of the game apps below is in front", p.OnlyWhenProcessFocused, v => p.OnlyWhenProcessFocused = v);
-
-        // Monitor Lock Selector (multi-monitor & DPI-aware physical pixel centering)
-        c1.Children.Add(Label("Monitor the hidden cursor locks to", 10));
-        var monCombo = new ComboBox { Width = 380, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8) };
-        var monItems = new List<string> { "Auto — Active Monitor (wherever your game / cursor is)" };
-        try
-        {
-            var screens = System.Windows.Forms.Screen.AllScreens;
-            for (int i = 0; i < screens.Length; i++)
-            {
-                var sc = screens[i];
-                string prim = sc.Primary ? " (Primary)" : "";
-                monItems.Add($"Monitor {i + 1} — {sc.Bounds.Width}×{sc.Bounds.Height}{prim}");
-            }
-        }
-        catch { }
-        monCombo.ItemsSource = monItems;
-        int curMonIdx = AppSettings.Instance.LockMonitorIndex;
-        monCombo.SelectedIndex = (curMonIdx >= 0 && curMonIdx + 1 < monItems.Count) ? curMonIdx + 1 : 0;
-        monCombo.SelectionChanged += (_, _) =>
-        {
-            AppSettings.Instance.LockMonitorIndex = monCombo.SelectedIndex - 1;
-            AppSettings.Instance.Save();
-        };
-        c1.Children.Add(monCombo);
-
-        var procHdr = new DockPanel { Margin = new Thickness(0, 8, 0, 4) };
-        var runningCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Right };
-        void RefreshRunningProcs()
-        {
-            var names = new List<string>();
-            try
-            {
-                var procs = Process.GetProcesses();
-                foreach (var pr in procs)
-                {
-                    try
-                    {
-                        if (pr.MainWindowHandle != IntPtr.Zero && !string.IsNullOrEmpty(pr.ProcessName))
-                        {
-                            names.Add(pr.ProcessName + ".exe");
-                        }
-                    }
-                    catch
-                    {
-                        // Some protected processes (anticheats like EAC/Vanguard, system svchost/csrss)
-                        // throw Win32Exception (Access Denied) or InvalidOperationException (Process Exited)
-                        // when accessing MainWindowHandle. Safely ignore them.
-                    }
-                    finally
-                    {
-                        try { pr.Dispose(); } catch { }
-                    }
-                }
-            }
-            catch
-            {
-                // Fallback if process enumeration as a whole fails
-            }
-
-            var distinctNames = names
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(x => x)
-                .ToList();
-
-            distinctNames.Insert(0, "+ Add running app...");
-            runningCombo.ItemsSource = distinctNames;
-            runningCombo.SelectedIndex = 0;
-        }
-        RefreshRunningProcs();
-        runningCombo.DropDownOpened += (_, _) => RefreshRunningProcs();
-        DockPanel.SetDock(runningCombo, Dock.Right);
-        procHdr.Children.Add(runningCombo);
-        procHdr.Children.Add(new TextBlock
-        {
-            Text = "Game apps (one .exe per line)",
-            FontSize = 12, Foreground = (Brush)FindResource("Dim"), VerticalAlignment = VerticalAlignment.Center
-        });
-        c1.Children.Add(procHdr);
-
-        var procs = new TextBox
-        {
-            Text = string.Join(Environment.NewLine, p.Processes),
-            AcceptsReturn = true, Height = 85, Margin = new Thickness(0, 2, 0, 4),
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-        };
-        procs.TextChanged += (_, _) => p.Processes = procs.Text.Split('\n').Select(x => x.Trim()).Where(x => x != "").ToList();
-        runningCombo.SelectionChanged += (_, _) =>
-        {
-            if (runningCombo.SelectedIndex > 0 && runningCombo.SelectedItem is string exe)
-            {
-                if (!p.Processes.Contains(exe, StringComparer.OrdinalIgnoreCase))
-                {
-                    p.Processes.Add(exe);
-                    procs.Text = string.Join(Environment.NewLine, p.Processes);
-                }
-                runningCombo.SelectedIndex = 0;
-            }
-        };
-        c1.Children.Add(procs);
 
         // Game window, automatic scenario switching, button prompt overlay
         BuildPictureCards(title => { Card(sp, title, out var body); return body; }, AddCheck, AddSlider);

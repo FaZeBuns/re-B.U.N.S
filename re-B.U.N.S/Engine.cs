@@ -320,7 +320,7 @@ public sealed class Engine : IDisposable
             try
             {
                 var screens = System.Windows.Forms.Screen.AllScreens;
-                int monIdx = AppSettings.Instance.LockMonitorIndex;
+                const int monIdx = -1; // always the active monitor (the monitor picker was removed)
                 System.Drawing.Rectangle bounds;
                 if (monIdx >= 0 && monIdx < screens.Length)
                     bounds = screens[monIdx].Bounds;
@@ -452,7 +452,7 @@ public sealed class Engine : IDisposable
         if (Running && ProcessOk && ((hkLock != 0 && code == hkLock) || (_hkLockTilde && k.scanCode == 0x29) ||
             (_hkLockWin && (code == 0x5B || code == 0x5C))))
         {
-            var mode = _profile?.UnlockMode ?? UnlockMode.Toggle;
+            const UnlockMode mode = UnlockMode.Toggle; // tap to lock / unlock (the Hold option was removed)
             if (isDown && !_winHeld)
             {
                 _winHeld = true;
@@ -511,7 +511,7 @@ public sealed class Engine : IDisposable
             if (isDown)
             {
                 if (mapped) RecordKeyDown(code);
-                if (mapped || (_profile?.BlockUnmappedKeys ?? false))
+                if (mapped) // unbound keys always reach the game (the "block unbound keys" option was removed)
                 {
                     _swallowedDown[code] = true;
                     return (IntPtr)1;
@@ -999,8 +999,9 @@ public sealed class Engine : IDisposable
             catch { }
         }
         ForegroundProcess = name;
-        bool ok = p == null || !p.OnlyWhenProcessFocused || p.Processes.Count == 0 ||
-                  p.Processes.Any(x => string.Equals(x.Trim(), name, StringComparison.OrdinalIgnoreCase));
+        // Remapping is always active while locked, whatever app is in front (the old "only when a game app is
+        // focused" option was removed; saved profiles that had it on are ignored).
+        bool ok = true;
         if (ok != ProcessOk)
         {
             ProcessOk = ok;
