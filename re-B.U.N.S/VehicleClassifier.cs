@@ -1,0 +1,82 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Cv = OpenCvSharp;
+
+namespace ReBuns;
+
+/// <summary>
+/// On Foot / Vehicle from the game picture: a small CNN (Hud/vehicle.onnx, trained on the player's own recorded samples)
+/// looks at the whole frame shrunk to 256x144. The probability is averaged over the last second; the scenario only
+/// switches when that average is clearly one way, and only between On Foot and Vehicles (Aiming / Melee are left alone).
+/// </summary>
+sealed class VehicleClassifier : IDisposable
+{
+    const int InW = 256, InH = 144, Window = 5;
+    const double ToVehicle = 0.9, ToFoot = 0.1;
+    const string Foot = "On Foot", Veh = "Land / Water Vehicles";
+
+    readonly Cv.Dnn.Net _net;
+    readonly Cv.Mat _small = new(), _bgr = new();
+    readonly Queue<double> _recent = new();
+    public double Last { get; private set; } = -1;
+    public double Average { get; private set; } = -1;
+    public string Seen => Average < 0 ? "" : $"vehicle {Average:P0}";
+
+    VehicleClassifier(Cv.Dnn.Net net) { _net = net; }
+
+    public static VehicleClassifier TryCreate()
+    {
+        try
+        {
+            using var s = typeof(VehicleClassifier).Assembly.GetManifestResourceStream("Hud/vehicle.onnx");
+            if (s == null) { PromptLog.Write("Vehicle detector model missing"); return null; }
+            using var ms = new MemoryStream(); s.CopyTo(ms);
+            var net = Cv.Dnn.CvDnn.ReadNetFromOnnx(ms.ToArray());
+            if (net == null || net.Empty()) { PromptLog.Write("Vehicle detector model failed to load"); return null; }
+            net.SetPreferableBackend(Cv.Dnn.Backend.OPENCV);
+            net.SetPreferableTarget(Cv.Dnn.Target.CPU);
+            return new VehicleClassifier(net);
+        }
+        catch (Exception ex) { PromptLog.Write("Vehicle detector failed to load", ex); return null; }
+    }
+
+    /// <summary>Probability (0..1) that this full BGRA game frame is in a vehicle.</summary>
+    public double Classify(Cv.Mat bgraFull)
+    {
+        Cv.Cv2.Resize(bgraFull, _small, new Cv.Size(InW, InH), 0, 0, Cv.InterpolationFlags.Area);
+        Cv.Cv2.CvtColor(_small, _bgr, Cv.ColorConversionCodes.BGRA2BGR);
+        // the training saved 384x216 JPEGs and shrank them again; one extra area resize step here is close enough
+        using var blob = Cv.Dnn.CvDnn.BlobFromImage(_bgr, 1.0 / 255, new Cv.Size(InW, InH), new Cv.Scalar(0, 0, 0), swapRB: false, crop: false);
+        _net.SetInput(blob, "x");
+        using var logits = _net.Forward("logits");
+        float a = logits.At<float>(0, 0), b = logits.At<float>(0, 1);
+        return 1.0 / (1.0 + Math.Exp(a - b));
+    }
+
+    /// <summary>Classifies, averages over the last second and switches the scenario when it's clear.</summary>
+    public void Update(Cv.Mat bgraFull, Engine engine)
+    {
+        Last = Classify(bgraFull);
+        _recent.Enqueue(Last);
+        while (_recent.Count > Window) _recent.Dequeue();
+        double sum = 0; foreach (var p in _recent) sum += p;
+        Average = sum / _recent.Count;
+        if (_recent.Count < Window) return;
+        string cur = engine.CurrentScenario;
+        if (Average >= ToVehicle && string.Equals(cur, Foot, StringComparison.OrdinalIgnoreCase))
+        {
+            engine.SetScenario(Veh);
+            PromptLog.Write($"Vehicle detector: in a vehicle ({Average:P0}) -> {Veh}");
+        }
+        else if (Average <= ToFoot && string.Equals(cur, Veh, StringComparison.OrdinalIgnoreCase))
+        {
+            engine.SetScenario(Foot);
+            PromptLog.Write($"Vehicle detector: on foot ({Average:P0}) -> {Foot}");
+        }
+    }
+
+    public void Reset() { _recent.Clear(); Average = -1; Last = -1; }
+
+    public void Dispose() { _net.Dispose(); _small.Dispose(); _bgr.Dispose(); }
+}

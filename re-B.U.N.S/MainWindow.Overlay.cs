@@ -209,6 +209,13 @@ public partial class MainWindow
             FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8)
         });
 
+        addCheck(c, "Auto-switch On Foot ↔ Vehicles (vehicle detector, EXPERIMENTAL)", s.AutoScenarioFromPicture, v => { s.AutoScenarioFromPicture = v; s.Save(); });
+        c.Children.Add(new TextBlock
+        {
+            Text = "A small image model trained on recorded gameplay looks at the game about 5 times a second and switches only when it has been sure for about a second. Still learning: it needs more recorded driving (record samples with this off), and the status line shows how sure it is. Replaces the minimap switch above when both are on. Aiming / Melee are left alone; F1-F4 still work.",
+            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8)
+        });
+
         // Training samples for the future On Foot / Vehicle image classifier
         addCheck(c, "Record scenario samples (for the vehicle detector)", s.RecordScenarioSamples, v => { s.RecordScenarioSamples = v; s.Save(); });
         c.Children.Add(new TextBlock

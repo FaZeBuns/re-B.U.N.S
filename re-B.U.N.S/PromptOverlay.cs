@@ -762,18 +762,22 @@ public sealed class PromptDetector : IDisposable
     HudScenario _hud;
     // The frame is read for either the minimap auto-switch or the sample recorder (which turns the auto-switch off:
     // its labels must come from the scenario the player sets).
-    bool HudWanted => (AppSettings.Instance.AutoScenarioFromHud || AppSettings.Instance.RecordScenarioSamples) && _engine.Running && _engine.Locked;
-    static bool HudSwitchOn => AppSettings.Instance.AutoScenarioFromHud && !AppSettings.Instance.RecordScenarioSamples;
+    bool HudWanted => (AppSettings.Instance.AutoScenarioFromHud || AppSettings.Instance.AutoScenarioFromPicture || AppSettings.Instance.RecordScenarioSamples) && _engine.Running && _engine.Locked;
+    // The picture detector replaces the minimap one when both are on.
+    static bool PictureSwitchOn => AppSettings.Instance.AutoScenarioFromPicture && !AppSettings.Instance.RecordScenarioSamples;
+    static bool HudSwitchOn => AppSettings.Instance.AutoScenarioFromHud && !AppSettings.Instance.AutoScenarioFromPicture && !AppSettings.Instance.RecordScenarioSamples;
     /// <summary>What the HUD check sees right now ("" when off).</summary>
     public string HudStatus => !HudWanted ? "" : AppSettings.Instance.RecordScenarioSamples
-        ? $"recording samples ({_rec?.Saved ?? 0} this session)" : (_hud?.Seen ?? "");
+        ? $"recording samples ({_rec?.Saved ?? 0} this session)" : PictureSwitchOn ? (_vc?.Seen ?? "") : (_hud?.Seen ?? "");
+    VehicleClassifier _vc;
+    bool _vcFailed;
 
     readonly Cv.Mat _starBgra = new(), _barBgra = new(), _fullBgra = new();
     SampleRecorder _rec;
 
     void CheckHud()
     {
-        if (!HudWanted) { _hud?.Reset(); _engine.WantedExitOnF = false; return; }
+        if (!HudWanted) { _hud?.Reset(); _vc?.Reset(); _engine.WantedExitOnF = false; return; }
         if (AppSettings.Instance.RecordScenarioSamples)
         {
             try
@@ -783,6 +787,19 @@ public sealed class PromptDetector : IDisposable
             }
             catch (Exception ex) { PromptLog.Write("Sample recording failed", ex); }
         }
+        if (PictureSwitchOn)
+        {
+            _hud?.Reset(); _engine.WantedExitOnF = false;
+            if (_vc == null && !_vcFailed) { _vc = VehicleClassifier.TryCreate(); _vcFailed = _vc == null; }
+            if (_vc == null) return;
+            try
+            {
+                if (ReadColor(new Drw.Rectangle(0, 0, _gray.Width, _gray.Height), _fullBgra) && !_fullBgra.Empty()) _vc.Update(_fullBgra, _engine);
+            }
+            catch (Exception ex) { PromptLog.Write("Vehicle detector failed", ex); }
+            return;
+        }
+        _vc?.Reset();
         if (!HudSwitchOn) { _hud?.Reset(); _engine.WantedExitOnF = false; return; }
         try
         {
@@ -1606,11 +1623,16 @@ public sealed class PromptOverlayWindow : Window
     /// <summary>Records label motion for <paramref name="seconds"/> s, then writes label-trace.csv. UI thread.</summary>
     public void StartTrace(int seconds)
     {
+        if (_trace != null) return; // already recording: a second click must not throw away what was recorded
         while (WindowCapture.Arrivals.TryDequeue(out _)) { }
         _trace = new StringBuilder("kind,t_ms,i,a,b,c,d,e\n");
         _traceUntil = NowMs() + seconds * 1000.0;
         WindowCapture.TraceArrivals = true;
         PromptLog.Write($"Label trace: recording {seconds} s");
+        // Finish on time even when no prompt is on screen (labels only tick while shown).
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        timer.Tick += (_, _) => { TraceTick(NowMs()); if (_trace == null) timer.Stop(); };
+        timer.Start();
     }
 
     void TraceTick(double now)

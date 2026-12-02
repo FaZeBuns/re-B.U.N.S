@@ -45,6 +45,7 @@ public class AppSettings
     public string OverlayTargetTitle { get; set; } = "";   // prefer the window of that app whose title contains this (e.g. "xbox")
     public bool OverlayShowInCapture { get; set; } = false; // let Discord / OBS see the overlay (needs an app window target)
     public bool AutoScenarioFromHud { get; set; } = false;  // switch On Foot <-> Vehicles from the minimap (HudScenario)
+    public bool AutoScenarioFromPicture { get; set; } = false; // switch On Foot <-> Vehicles with the image classifier (VehicleClassifier)
     public bool RecordScenarioSamples { get; set; } = false; // save ~1 frame/s per scenario (classifier training data)
     public bool WeaponWheelKeys { get; set; } = false;      // number keys 1-8 pick a Loadout wheel slot
     public int WeaponWheelHoldMs { get; set; } = 700;       // how long the wheel button is held (opens the Loadout)
