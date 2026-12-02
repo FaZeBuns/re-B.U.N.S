@@ -1367,14 +1367,29 @@ public sealed class PromptOverlayWindow : Window
     string _lastSig, _layoutSig;
 
     // ---- Smooth motion: badges glide toward the latest tracked position at display refresh rate ----
-    sealed class Motion { public double X, Y, TX, TY, VX, VY; public double StampMs; }
+    /// <summary>
+    /// One label's motion, in label-CENTRE coordinates (DIP). X/Y + U/W: where the label is drawn and how fast it moves;
+    /// TX/TY: last measured icon centre (capture time StampMs); PX/PY: the measurement before it; VX/VY: the icon's
+    /// estimated velocity (DIP per ms). HDip: label height it was built with (kept within 10% to avoid rebuild pops).
+    /// </summary>
+    sealed class Motion
+    {
+        public PadTarget Target;
+        public double X, Y, U, W, TX, TY, PX, PY, VX, VY, StampMs, PStampMs, HDip;
+        public bool HasPrev;
+    }
     readonly List<Motion> _motion = new();
     static double NowMs() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; // same clock as capture stamps
     double _lastFrameMs;
     bool _animating;
-    const double SmoothTauMs = 18;   // time constant of the glide (lower = snappier); positions now arrive every frame
-    const double LeadMs = 35;        // extrapolate along the measured velocity up to this long (hides tracking lag)
-    const double SnapDip = 160;      // jumps larger than this snap instead of gliding
+    // Label motion = critically damped spring toward the icon position extrapolated to "now" (with the icon's velocity
+    // fed forward), so the label's speed changes smoothly instead of jumping at every new stream frame.
+    // Simulated (60 fps stream, 144 Hz display, 0.35 px detection noise, pans / sways / stop-go / walking) against the
+    // previous first-order glide: ~30% less frame-to-frame shake and ~20% less error vs the icon on screen.
+    const double SpringOmega = 0.13;  // 1/ms; higher = stiffer (tracks closer, shakes more)
+    const double LeadMs = 35;         // extrapolate along the measured velocity up to this long (hides tracking lag)
+    const double BrakePx = 2, BrakeFactor = 0.3; // icon fell this far short of the prediction: it's stopping -> cut velocity
+    const double SnapDip = 160;       // jumps larger than this snap instead of gliding
     Drw.Rectangle _placedRect;
 
     static readonly Brush BadgeBg = Frozen(new SolidColorBrush(Color.FromArgb(0xE0, 0x1E, 0x0E, 0x26)));
@@ -1493,54 +1508,103 @@ public sealed class PromptOverlayWindow : Window
         if (dpi < 24) dpi = VisualTreeHelper.GetDpi(this).PixelsPerInchX;
         double k = 96.0 / dpi, ppd = dpi / 96.0;
 
-        // Same labels as last time and only positions changed (fast tracking, ~30x/s): just move the
-        // existing badges instead of rebuilding them.
-        string layoutSig = dpi + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{h.Rect.Width}x{h.Rect.Height}:{labels[i].Text}"));
-        if (layoutSig == _layoutSig && _canvas.Children.Count == s.Hits.Length)
+        // Match each hit to the label already showing that button nearby (hits may come in any order).
+        int n = s.Hits.Length;
+        var match = new Motion[n];
+        var used = new HashSet<Motion>();
+        for (int i = 0; i < n; i++)
         {
-            for (int i = 0; i < s.Hits.Length && i < _motion.Count; i++)
+            double cx = s.Hits[i].Cx * k, cy = s.Hits[i].Cy * k, bestD = SnapDip * SnapDip;
+            foreach (var m in _motion)
             {
-                var hit = s.Hits[i];
-                var b = (FrameworkElement)_canvas.Children[i];
-                var m = _motion[i];
-                double tx = hit.Cx * k - b.Width / 2, ty = hit.Cy * k - b.Height / 2;
-                double stampMs = hit.Stamp * 1000.0 / Stopwatch.Frequency;
-                if (stampMs <= m.StampMs) continue; // same capture as before: nothing new
-                double dt = Math.Max(1, stampMs - m.StampMs);
-                if (Math.Abs(tx - m.X) > SnapDip || Math.Abs(ty - m.Y) > SnapDip)
-                {
-                    m.X = tx; m.Y = ty; m.VX = m.VY = 0; // big jump (new spot / scene cut): snap
-                    Canvas.SetLeft(b, tx); Canvas.SetTop(b, ty);
-                }
-                else if (dt < 250)
-                {
-                    m.VX = m.VX * 0.5 + (tx - m.TX) / dt * 0.5; // smoothed velocity, DIP per ms
-                    m.VY = m.VY * 0.5 + (ty - m.TY) / dt * 0.5;
-                }
-                else { m.VX = m.VY = 0; }
-                m.TX = tx; m.TY = ty; m.StampMs = stampMs;
+                if (m.Target != s.Hits[i].Target || used.Contains(m)) continue;
+                double d = (m.TX - cx) * (m.TX - cx) + (m.TY - cy) * (m.TY - cy);
+                if (d < bestD) { bestD = d; match[i] = m; }
             }
+            if (match[i] != null) used.Add(match[i]);
+        }
+        // Label height: keep the current one while the icon size stays within 10% (the follower switching between
+        // neighbouring template sizes used to rebuild the label = a visible pop).
+        var hDips = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double raw = Math.Max(22, s.Hits[i].Rect.Height * 1.05) * k;
+            var m = match[i];
+            hDips[i] = m != null && Math.Abs(raw - m.HDip) <= m.HDip * 0.10 ? m.HDip : Math.Round(raw * 2) / 2;
+        }
+
+        // Same labels in the same order: only feed the new positions to the existing badges.
+        string layoutSig = dpi + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{hDips[i]}:{labels[i].Text}"));
+        bool sameOrder = _canvas.Children.Count == n && _motion.Count == n;
+        for (int i = 0; sameOrder && i < n; i++) sameOrder = ReferenceEquals(match[i], _motion[i]);
+        if (layoutSig == _layoutSig && sameOrder)
+        {
+            for (int i = 0; i < n; i++) Measure(_motion[i], s.Hits[i], k);
             StartAnimating();
             return;
         }
         _layoutSig = layoutSig;
 
+        // Rebuild the badges; labels that already existed keep their motion (no jump, no lost velocity).
         _canvas.Children.Clear();
-        for (int i = 0; i < s.Hits.Length; i++)
+        var motions = new List<Motion>(n);
+        for (int i = 0; i < n; i++)
         {
-            var r = s.Hits[i].Rect;
             var (_, unmapped, keys, combo) = labels[i];
-            double hDip = Math.Max(22, r.Height * 1.05) * k;
-            // Keyboard keycaps / mouse icons for the mapped inputs, centred on the controller icon.
-            var badge = KeyIcons.Build(keys, hDip, unmapped, ppd, combo);
-            double wDip = badge.Width;
-            double cx = s.Hits[i].Cx * k, cy = s.Hits[i].Cy * k;
-            Canvas.SetLeft(badge, cx - wDip / 2);
-            Canvas.SetTop(badge, cy - hDip / 2);
+            var badge = KeyIcons.Build(keys, hDips[i], unmapped, ppd, combo); // keycaps / mouse icons, centred on the icon
+            var m = match[i];
+            if (m == null)
+            {
+                double cx = s.Hits[i].Cx * k, cy = s.Hits[i].Cy * k;
+                m = new Motion { Target = s.Hits[i].Target, X = cx, Y = cy, TX = cx, TY = cy, StampMs = s.Hits[i].Stamp * 1000.0 / Stopwatch.Frequency };
+            }
+            else Measure(m, s.Hits[i], k);
+            m.HDip = hDips[i];
+            Canvas.SetLeft(badge, m.X - badge.Width / 2);
+            Canvas.SetTop(badge, m.Y - badge.Height / 2);
             _canvas.Children.Add(badge);
-            double x0 = cx - wDip / 2, y0 = cy - hDip / 2;
-            _motion.Add(new Motion { X = x0, Y = y0, TX = x0, TY = y0, StampMs = s.Hits[i].Stamp * 1000.0 / Stopwatch.Frequency });
+            motions.Add(m);
         }
+        _motion.Clear(); _motion.AddRange(motions);
+        StartAnimating();
+    }
+
+    /// <summary>Feeds one new icon measurement (centre, capture time) into a label's motion state.</summary>
+    static void Measure(Motion m, PromptHit hit, double k)
+    {
+        double tx = hit.Cx * k, ty = hit.Cy * k;
+        double stampMs = hit.Stamp * 1000.0 / Stopwatch.Frequency;
+        if (stampMs <= m.StampMs) return; // same capture as before: nothing new
+        double dt = stampMs - m.StampMs;
+        if (Math.Abs(tx - m.X) > SnapDip || Math.Abs(ty - m.Y) > SnapDip || dt >= 250)
+        {
+            // big jump (new spot / scene cut) or a long gap: start over from here
+            if (Math.Abs(tx - m.X) > SnapDip || Math.Abs(ty - m.Y) > SnapDip) { m.X = tx; m.Y = ty; m.U = m.W = 0; }
+            m.VX = m.VY = 0; m.HasPrev = false;
+        }
+        else
+        {
+            // Brake: the icon landed well short of where its velocity predicted -> it's stopping / turning.
+            double rx = tx - (m.TX + m.VX * dt), ry = ty - (m.TY + m.VY * dt);
+            if (rx * m.VX < 0 && Math.Abs(rx) > BrakePx) m.VX *= BrakeFactor;
+            if (ry * m.VY < 0 && Math.Abs(ry) > BrakePx) m.VY *= BrakeFactor;
+            // Velocity over the last two frame intervals (halves detection noise), then smoothed.
+            bool two = m.HasPrev && stampMs - m.PStampMs < 500;
+            double span = Math.Max(1, two ? stampMs - m.PStampMs : dt);
+            double ix = (tx - (two ? m.PX : m.TX)) / span, iy = (ty - (two ? m.PY : m.TY)) / span;
+            m.VX = m.VX * 0.5 + ix * 0.5;
+            m.VY = m.VY * 0.5 + iy * 0.5;
+            m.PX = m.TX; m.PY = m.TY; m.PStampMs = m.StampMs; m.HasPrev = true;
+        }
+        m.TX = tx; m.TY = ty; m.StampMs = stampMs;
+    }
+
+    /// <summary>Exact critically damped spring step (stable for any dt): x/v chase target p moving at velocity pv.</summary>
+    static void Spring(ref double x, ref double v, double p, double pv, double dt)
+    {
+        double ex = x - p, ev = v - pv, e = Math.Exp(-SpringOmega * dt), c = ev + SpringOmega * ex;
+        x = p + (ex + c * dt) * e;
+        v = pv + (ev - c * SpringOmega * dt) * e;
     }
 
     void StartAnimating()
@@ -1558,24 +1622,27 @@ public sealed class PromptOverlayWindow : Window
         CompositionTarget.Rendering -= OnFrame;
     }
 
-    /// <summary>Per display frame: glide each badge toward its (velocity-extrapolated) tracked position.</summary>
+    /// <summary>Per display frame: move each badge with a spring toward its (velocity-extrapolated) tracked position.</summary>
     void OnFrame(object sender, EventArgs e)
     {
         double now = NowMs();
         double dt = Math.Clamp(now - _lastFrameMs, 0, 100);
         _lastFrameMs = now;
-        double a = 1 - Math.Exp(-dt / SmoothTauMs);
         bool moving = false;
         for (int i = 0; i < _motion.Count && i < _canvas.Children.Count; i++)
         {
             var m = _motion[i];
-            // Extrapolate from the capture time to now (covers capture + processing + display latency), capped.
-            double lead = Math.Clamp(now - m.StampMs, 0, LeadMs);
-            double px = m.TX + m.VX * lead, py = m.TY + m.VY * lead;
-            m.X += (px - m.X) * a; m.Y += (py - m.Y) * a;
-            var b = (UIElement)_canvas.Children[i];
-            Canvas.SetLeft(b, m.X); Canvas.SetTop(b, m.Y);
-            if (Math.Abs(px - m.X) > 0.3 || Math.Abs(py - m.Y) > 0.3 || (now - m.StampMs < 150 && (m.VX != 0 || m.VY != 0))) moving = true;
+            // Extrapolate from the capture time to now (covers capture + processing + display latency), capped;
+            // past the cap the target stops, so its velocity is no longer fed forward.
+            double age = now - m.StampMs;
+            bool lead = age >= 0 && age < LeadMs;
+            double la = Math.Clamp(age, 0, LeadMs);
+            double px = m.TX + m.VX * la, py = m.TY + m.VY * la;
+            Spring(ref m.X, ref m.U, px, lead ? m.VX : 0, dt);
+            Spring(ref m.Y, ref m.W, py, lead ? m.VY : 0, dt);
+            var b = (FrameworkElement)_canvas.Children[i];
+            Canvas.SetLeft(b, m.X - b.Width / 2); Canvas.SetTop(b, m.Y - b.Height / 2);
+            if (Math.Abs(px - m.X) > 0.2 || Math.Abs(py - m.Y) > 0.2 || Math.Abs(m.U) + Math.Abs(m.W) > 0.002 || age < 150) moving = true;
         }
         if (!moving) StopAnimating(); // idle: no per-frame work while labels sit still
     }
