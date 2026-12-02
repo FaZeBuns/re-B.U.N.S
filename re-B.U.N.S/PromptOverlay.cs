@@ -349,8 +349,9 @@ public sealed record PromptSnapshot(Drw.Rectangle TargetRect, PromptHit[] Hits, 
 
 public sealed class PromptDetector : IDisposable
 {
+    const double BrightThreshold = 187; // gray level (0-255) a prompt glyph must exceed to be a candidate
     const double KeepMargin = 0.08; // score margin that keeps an already-shown label alive
-    const int BudgetMs = 200, ThoroughBudgetMs = 334, HoldMs = 450,  MaxHitsPerTemplate = 3, MaxCandidates = 150;
+    const int BudgetMs = 200, HoldMs = 450,  MaxHitsPerTemplate = 3, MaxCandidates = 150;
     const double ScanScale = 0.5;
     const int TrackIntervalMs = 16; // fast tracking of shown labels between full scans (~60/s)
     const int MaxTracked = 6, JumpFactor = 4; // a button's label may jump up to 4 icon-sizes between full scans
@@ -436,7 +437,6 @@ public sealed class PromptDetector : IDisposable
     public double ScansPerSec { get; private set; }
     public double CaptureMs { get; private set; }
     public double MatchMs { get; private set; }
-    public bool ThoroughActive { get; private set; }
     public int IconCount => _store.Count;
 
     public PromptDetector(Engine engine, PromptIconStore store, Action<PromptSnapshot> publish)
@@ -461,7 +461,7 @@ public sealed class PromptDetector : IDisposable
             case OverlayState.Error: return $"Error: {_error} (see crash.log)";
             default:
                 return string.Create(CultureInfo.InvariantCulture,
-                    $"Scanning {_targetDesc}{(WindowCaptureActive ? " (window capture)" : "")} ({(ThoroughActive ? "thorough mode" : "bright-blob mode")}): {ScansPerSec:0.#} scans/s, {AvgScanMs:0.#} ms per scan (capture {CaptureMs:0.#} ms · match {MatchMs:0.#} ms), {IconCount} icons");
+                    $"Scanning {_targetDesc}{(WindowCaptureActive ? " (window capture)" : "")}: {ScansPerSec:0.#} scans/s, {AvgScanMs:0.#} ms per scan (capture {CaptureMs:0.#} ms · match {MatchMs:0.#} ms), {IconCount} icons");
         }
     }
 
@@ -556,7 +556,7 @@ public sealed class PromptDetector : IDisposable
                     State = st;
                     bool hud = HudWanted;
                     Idle(keepCapture: hud);
-                    if (hud) HudOnlyStep(); else _hud?.Reset();
+                    if (hud) HudOnlyStep(); else _vc?.Reset();
                     _stopEvt.Wait(200);
                     continue;
                 }
@@ -593,7 +593,7 @@ public sealed class PromptDetector : IDisposable
                     ScansPerSec = _winScans * 1000.0 / el;
                     _winScans = 0; _winStart = Environment.TickCount64;
                 }
-                long nextFull = t0 + (long)((AppSettings.Instance.OverlayThoroughMode ? ThoroughBudgetMs : BudgetMs) * Stopwatch.Frequency / 1000.0);
+                long nextFull = t0 + (long)((BudgetMs) * Stopwatch.Frequency / 1000.0);
                 long rest = (nextFull - sw.ElapsedTicks) * 1000 / Stopwatch.Frequency;
                 if (rest > 0) _stopEvt.Wait((int)rest);
             }
@@ -760,25 +760,23 @@ public sealed class PromptDetector : IDisposable
     }
 
     // ---- HUD-based On Foot / Vehicles switching ----
-    HudScenario _hud;
     // The frame is read for either the minimap auto-switch or the sample recorder (which turns the auto-switch off:
     // its labels must come from the scenario the player sets).
-    bool HudWanted => (AppSettings.Instance.AutoScenarioFromHud || AppSettings.Instance.AutoScenarioFromPicture || AppSettings.Instance.RecordScenarioSamples) && _engine.Running && _engine.Locked;
+    bool HudWanted => (AppSettings.Instance.AutoScenarioFromPicture || AppSettings.Instance.RecordScenarioSamples) && _engine.Running && _engine.Locked;
     // The picture detector replaces the minimap one when both are on.
     static bool PictureSwitchOn => AppSettings.Instance.AutoScenarioFromPicture && !AppSettings.Instance.RecordScenarioSamples;
-    static bool HudSwitchOn => AppSettings.Instance.AutoScenarioFromHud && !AppSettings.Instance.AutoScenarioFromPicture && !AppSettings.Instance.RecordScenarioSamples;
     /// <summary>What the HUD check sees right now ("" when off).</summary>
     public string HudStatus => !HudWanted ? "" : AppSettings.Instance.RecordScenarioSamples
-        ? $"recording samples ({_rec?.Saved ?? 0} this session)" : PictureSwitchOn ? (_vc?.Seen ?? "") : (_hud?.Seen ?? "");
+        ? $"recording samples ({_rec?.Saved ?? 0} this session)" : (_vc?.Seen ?? "");
     VehicleClassifier _vc;
     bool _vcFailed;
 
-    readonly Cv.Mat _starBgra = new(), _barBgra = new(), _fullBgra = new();
+    readonly Cv.Mat _fullBgra = new();
     SampleRecorder _rec;
 
     void CheckHud()
     {
-        if (!HudWanted) { _hud?.Reset(); _vc?.Reset(); _engine.WantedExitOnF = false; return; }
+        if (!HudWanted) { _vc?.Reset(); return; }
         if (AppSettings.Instance.RecordScenarioSamples)
         {
             try
@@ -790,7 +788,6 @@ public sealed class PromptDetector : IDisposable
         }
         if (PictureSwitchOn)
         {
-            _hud?.Reset(); _engine.WantedExitOnF = false;
             if (_vc == null && !_vcFailed) { _vc = VehicleClassifier.TryCreate(); _vcFailed = _vc == null; }
             if (_vc == null) return;
             try
@@ -800,15 +797,6 @@ public sealed class PromptDetector : IDisposable
             catch (Exception ex) { PromptLog.Write("Vehicle detector failed", ex); }
             return;
         }
-        _vc?.Reset();
-        if (!HudSwitchOn) { _hud?.Reset(); _engine.WantedExitOnF = false; return; }
-        try
-        {
-            bool haveStar = ReadColor(HudScenario.StarArea(_gray.Width, _gray.Height), _starBgra);
-            bool haveBar = ReadColor(HudScenario.BarArea(_gray.Width, _gray.Height), _barBgra);
-            (_hud ??= new HudScenario()).Update(_gray, haveBar ? _barBgra : null, haveStar ? _starBgra : null, _engine);
-        }
-        catch (Exception ex) { PromptLog.Write("HUD scenario check failed", ex); }
     }
 
     /// <summary>BGRA copy of <paramref name="area"/> (target-relative) of the frame CaptureFrame just read.</summary>
@@ -842,13 +830,11 @@ public sealed class PromptDetector : IDisposable
 
         var set = AppSettings.Instance;
         double thr = Math.Clamp(set.OverlayMatchScore, 0.3, 0.99);
-        bool thorough = set.OverlayThoroughMode;
-        ThoroughActive = thorough;
         // Hysteresis: match at a slightly lower score so a label that's already showing survives stream
         // blur/compression; only hits >= thr may start a NEW label (see the track merge below).
         double thrKeep = Math.Max(0.3, thr - KeepMargin);
         _hits.Clear();
-        if (thorough) MatchFull(thrKeep); else MatchBright(thrKeep, Math.Clamp(set.OverlayBrightThreshold, 50, 254));
+        MatchBright(thrKeep, BrightThreshold);
         Dedupe();
         long c2 = Stopwatch.GetTimestamp();
         double capMs = (c1 - c0) * 1000.0 / Stopwatch.Frequency, matMs = (c2 - c1) * 1000.0 / Stopwatch.Frequency;
@@ -1018,7 +1004,7 @@ public sealed class PromptDetector : IDisposable
                 union = union.IsEmpty ? roi : Drw.Rectangle.Union(union, roi);
             }
         }
-        if (_trkRois.Count == 0) { FTrace("S,norois"); return true; }
+        if (_trkRois.Count == 0) return true;
 
         var wc = Volatile.Read(ref _wcap);
         if (wc != null && !wc.Closed && wc.FrameId > 0)
@@ -1026,15 +1012,13 @@ public sealed class PromptDetector : IDisposable
             // Window capture: read the area around all labels as soon as the window has a new frame.
             if (_dup != null) FreeFollowCapture();
             if (_wcSeenReset) { _wcSeenReset = false; _wcSeen = -1; }
-            if (!wc.Grab(union, _trkGray, _wcSeen, 25, out long id, out long wstamp)) { FTrace("S,nograb"); return true; }
+            if (!wc.Grab(union, _trkGray, _wcSeen, 25, out long id, out long wstamp)) return true;
             _wcSeen = id;
-            if (_trkGray.Width != union.Width || _trkGray.Height != union.Height) { FTrace($"S,size,{_trkGray.Width}x{_trkGray.Height},{union.Width}x{union.Height}"); return true; }
-            FTrace($"S,wgc,{id}");
+            if (_trkGray.Width != union.Width || _trkGray.Height != union.Height) return true;
             lock (_sync) FollowAll(r, union, thrKeep, wstamp);
             return true;
         }
 
-        FTrace(wc == null ? "S,nowgc" : $"S,wgcnotready,{wc.Closed},{wc.FrameId}");
         var dup = DupFor(r);
         if (dup != null)
         {
@@ -1160,7 +1144,6 @@ public sealed class PromptDetector : IDisposable
             by = roi.Y + (loc.Y + sy + st.Img.Height / 2.0) / k;
         }
         if (tr.Tpl != null && IsRDisc(tr.Tpl)) thrKeep = Math.Max(thrKeep, RDiscKeep);
-        FTrace(string.Create(CultureInfo.InvariantCulture, $"W,{tr.Target},{bestScore:F3},{thrKeep:F2},{bx:F1},{by:F1},{(bestSt == null ? 0 : sizes.Length)}"));
         if (bestSt == null || bestScore < thrKeep) { if (tr.FailSince == 0) tr.FailSince = now; return; } // not found: see Prune
         double kk = bestSt.FullRes ? 1.0 : ScanScale;
         int w = (int)Math.Round(bestSt.Img.Width / kk), h = (int)Math.Round(bestSt.Img.Height / kk);
@@ -1194,14 +1177,6 @@ public sealed class PromptDetector : IDisposable
         if (p.Y > 0 && p.Y < res.Height - 1)
             dy = Fit(res.At<float>(p.Y - 1, p.X), res.At<float>(p.Y, p.X), res.At<float>(p.Y + 1, p.X));
         return (dx, dy);
-    }
-
-    /// <summary>Follower diagnostics for the label trace (only while a trace records).</summary>
-    public static readonly System.Collections.Concurrent.ConcurrentQueue<string> FollowTrace = new();
-    static void FTrace(string what)
-    {
-        if (!WindowCapture.TraceArrivals) return;
-        FollowTrace.Enqueue(string.Create(CultureInfo.InvariantCulture, $"{Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency:F2},{what}"));
     }
 
     void PublishIfChanged(Drw.Rectangle r)
@@ -1551,31 +1526,6 @@ public sealed class PromptDetector : IDisposable
         }
     }
 
-    /// <summary>Thorough path: full-frame matching per template (slow; for icons that are not bright).</summary>
-    void MatchFull(double thr)
-    {
-        foreach (var t in _tpls)
-        {
-            var tpl = t.Scaled;
-            if (tpl == null || tpl.Width >= _small.Width || tpl.Height >= _small.Height) continue;
-            var st = new STpl { Img = tpl, Mask = t.ScaledMask };
-            Cv.Cv2.MatchTemplate(_small, tpl, t.Result, Cv.TemplateMatchModes.CCoeffNormed, st.Mask ?? new Cv.Mat());
-            SanitizeScores(t.Result);
-            for (int k = 0; k < MaxHitsPerTemplate; k++)
-            {
-                Cv.Cv2.MinMaxLoc(t.Result, out double minV, out double maxV, out Cv.Point minL, out Cv.Point maxL);
-                if (!(maxV >= (IsRDisc(t) ? Math.Max(thr, RDiscMinScore) : thr))) break;
-                _hits.Add(new Hit(t,
-                    new Drw.Rectangle((int)(maxL.X / ScanScale), (int)(maxL.Y / ScanScale), (int)(tpl.Width / ScanScale), (int)(tpl.Height / ScanScale)),
-                    maxV, st));
-                // Non-max suppression: blank out the area around this hit and look for another one.
-                int bx = Math.Max(0, maxL.X - tpl.Width / 2), by = Math.Max(0, maxL.Y - tpl.Height / 2);
-                int bw = Math.Min(t.Result.Width - bx, tpl.Width * 2), bh = Math.Min(t.Result.Height - by, tpl.Height * 2);
-                if (bw <= 0 || bh <= 0) break;
-                Cv.Cv2.Rectangle(t.Result, new Cv.Rect(bx, by, bw, bh), new Cv.Scalar(0), -1);
-            }
-        }
-    }
 
     /// <summary>Best score wins: drops hits overlapping a better one (same template: any overlap; otherwise IoU &gt; 0.3).</summary>
     void Dedupe()
@@ -1637,42 +1587,6 @@ public sealed class PromptOverlayWindow : Window
     }
     readonly List<Motion> _motion = new();
 
-    // ---- Label-motion trace (debugging choppy labels): measurements, per-display-frame positions, capture arrivals ----
-    StringBuilder _trace;
-    double _traceUntil;
-    public static readonly string TracePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "re-B.U.N.S", "label-trace.csv");
-
-    /// <summary>Records label motion for <paramref name="seconds"/> s, then writes label-trace.csv. UI thread.</summary>
-    public void StartTrace(int seconds)
-    {
-        if (_trace != null) return; // already recording: a second click must not throw away what was recorded
-        while (WindowCapture.Arrivals.TryDequeue(out _)) { }
-        while (PromptDetector.FollowTrace.TryDequeue(out _)) { }
-        _trace = new StringBuilder("kind,t_ms,i,a,b,c,d,e\n");
-        _traceUntil = NowMs() + seconds * 1000.0;
-        WindowCapture.TraceArrivals = true;
-        PromptLog.Write($"Label trace: recording {seconds} s");
-        // Finish on time even when no prompt is on screen (labels only tick while shown).
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        timer.Tick += (_, _) => { TraceTick(NowMs()); if (_trace == null) timer.Stop(); };
-        timer.Start();
-    }
-
-    void TraceTick(double now)
-    {
-        if (_trace == null) return;
-        while (PromptDetector.FollowTrace.TryDequeue(out string fl)) _trace.Append("T,").Append(fl).Append('\n');
-        while (WindowCapture.Arrivals.TryDequeue(out long a))
-            _trace.Append(CultureInfo.InvariantCulture, $"A,{a * 1000.0 / Stopwatch.Frequency:F2}\n");
-        if (now < _traceUntil) return;
-        WindowCapture.TraceArrivals = false;
-        string path = Path.Combine(Path.GetDirectoryName(TracePath)!, $"label-trace-{DateTime.Now:yyyyMMdd-HHmmss}.csv");
-        try { File.WriteAllText(path, _trace.ToString()); PromptLog.Write("Label trace saved: " + path); }
-        catch (Exception ex) { PromptLog.Write("Label trace save failed", ex); }
-        _trace = null;
-    }
-
-    void TraceLine(string line) { if (_trace != null) _trace.Append(line).Append('\n'); }
     static double NowMs() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; // same clock as capture stamps
     double _lastFrameMs;
     bool _animating;
@@ -1809,13 +1723,6 @@ public sealed class PromptOverlayWindow : Window
             return;
         }
 
-        if (_trace != null)
-        {
-            double tn = NowMs();
-            for (int i = 0; i < s.Hits.Length; i++)
-                TraceLine(string.Create(CultureInfo.InvariantCulture, $"M,{tn:F2},{i},{s.Hits[i].Cx:F2},{s.Hits[i].Cy:F2},{s.Hits[i].Stamp * 1000.0 / Stopwatch.Frequency:F2},{s.Hits[i].Target}"));
-            TraceTick(tn);
-        }
         var labels = s.Hits.Select(h => LabelFor(h.Target, s.Scenario)).ToArray();
         string sig = s.TargetRect + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{h.Rect.Width}x{h.Rect.Height}@{Math.Round(h.Cx * 4)},{Math.Round(h.Cy * 4)}:{labels[i].Text}"));
         if (IsVisible && sig == _lastSig) return;
@@ -2013,11 +1920,9 @@ public sealed class PromptOverlayWindow : Window
             Spring(ref m.Y, ref m.W, py, lead ? m.VY : 0, dt);
             var b = (FrameworkElement)_canvas.Children[i];
             Canvas.SetLeft(b, m.X - b.Width / 2); Canvas.SetTop(b, m.Y - b.Height / 2);
-            if (_trace != null) TraceLine(string.Create(CultureInfo.InvariantCulture, $"F,{now:F2},{i},{m.X / _k:F2},{m.Y / _k:F2},{px / _k:F2},{py / _k:F2},{dt:F2}"));
             if (Math.Abs(px - m.X) > 0.2 || Math.Abs(py - m.Y) > 0.2 || Math.Abs(m.U) + Math.Abs(m.W) > 0.002 || age < 150) moving = true;
         }
         EnsureView(new WindowInteropHelper(this).Handle);
-        if (_trace != null) TraceTick(now);
         if (!moving) StopAnimating(); // idle: no per-frame work while labels sit still
     }
 }

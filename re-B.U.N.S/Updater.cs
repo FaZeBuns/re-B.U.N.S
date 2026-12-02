@@ -22,7 +22,6 @@ public class AppSettings
     public string LastSelectedProfile { get; set; } = "";
     public ControllerType ControllerType { get; set; } = ControllerType.Xbox;
     public int LockMonitorIndex { get; set; } = -1; // -1 = Auto (active monitor with cursor), 0..N = specific monitor
-    public bool AutoSwitchVehicleOnF { get; set; } = false;
     public bool AutoSwitchAimOnRightClick { get; set; } = false;
 
     // Remappable global hotkeys (InputNames key names; empty = disabled)
@@ -43,16 +42,14 @@ public class AppSettings
     public bool OverlayEnabled { get; set; } = false;
     public string OverlayTargetProcess { get; set; } = ""; // "" = the screen the mouse is locked to
     public string OverlayTargetTitle { get; set; } = "";   // prefer the window of that app whose title contains this (e.g. "xbox")
-    public bool OverlayShowInCapture { get; set; } = false; // let Discord / OBS see the overlay (needs an app window target)
-    public bool AutoScenarioFromHud { get; set; } = false;  // switch On Foot <-> Vehicles from the minimap (HudScenario)
     public bool AutoScenarioFromPicture { get; set; } = false; // switch On Foot <-> Vehicles with the image classifier (VehicleClassifier)
     public bool RecordScenarioSamples { get; set; } = false; // save ~1 frame/s per scenario (classifier training data)
     public bool WeaponWheelKeys { get; set; } = false;      // number keys 1-8 pick a Loadout wheel slot
     public int WeaponWheelHoldMs { get; set; } = 700;       // how long the wheel button is held (opens the Loadout)
+    public string[] WeaponWheelSlotKeys { get; set; } = DefaultWheelKeys(); // keys for Loadout slots 1-8 (1 = top, clockwise)
+    public static string[] DefaultWheelKeys() => new[] { "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8" };
     public int BundledIconsVersion { get; set; } // last built-in prompt-icon set installed (PromptIconStore.BundledVersion)
     public double OverlayMatchScore { get; set; } = 0.70; // masked full-res score needed to show a label (was OverlayThreshold 0.82, unmasked half-res)
-    public double OverlayBrightThreshold { get; set; } = 200; // gray level (0-255) a prompt glyph must exceed to be a candidate
-    public bool OverlayThoroughMode { get; set; } = false;   // full-frame matching, throttled to 3 scans/s
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool HotkeysAreDefault =>
@@ -63,6 +60,7 @@ public class AppSettings
     {
         HotkeyOnFoot = "F1"; HotkeyVehicles = "F2"; HotkeyMelee = "F3"; HotkeyAiming = "F4";
         HotkeyLock = "Oemtilde"; LockAlsoWindowsKey = true; HotkeyStop = "Back"; StopRequiresCtrlAlt = true; HotkeyTeach = "F9"; HotkeyStickHold = "Mouse4";
+        WeaponWheelSlotKeys = DefaultWheelKeys();
     }
 
     static string FilePath => Path.Combine(

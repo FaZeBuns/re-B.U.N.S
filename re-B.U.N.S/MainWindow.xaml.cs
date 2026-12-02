@@ -215,7 +215,7 @@ public partial class MainWindow : Window
         if (Is(s.HotkeyAiming)) return "Aiming";
         if (Is(s.HotkeyTeach)) return "Teach overlay icon";
         if (Is(s.HotkeyStickHold)) return "Stick hold";
-        if (s.WeaponWheelKeys && input is "D1" or "D2" or "D3" or "D4" or "D5" or "D6" or "D7" or "D8") return "Weapon wheel slot";
+        if (s.WeaponWheelKeys && (s.WeaponWheelSlotKeys ?? AppSettings.DefaultWheelKeys()).Any(Is)) return "Weapon wheel slot";
         return null;
     }
 
@@ -1684,6 +1684,23 @@ public partial class MainWindow : Window
         AddItem("Stick hold", false, false, () => s.HotkeyStickHold, v => s.HotkeyStickHold = v, allowMouse: true,
             tip: "While held, the mouse moves the stick like your thumb and it stays there instead of springing back to centre.\n" +
                  "Hotwiring: hold it and move the mouse down. Key cloner: hold it and move the mouse in circles.");
+        if (s.WeaponWheelKeys)
+        {
+            string[] slotNames = { "top", "top-right", "right", "bottom-right", "bottom", "bottom-left", "left", "top-left" };
+            for (int i = 0; i < 8; i++)
+            {
+                int slot = i;
+                AddItem($"Wheel slot {slot + 1}", false, false,
+                    () => { var k = s.WeaponWheelSlotKeys ?? AppSettings.DefaultWheelKeys(); return slot < k.Length ? k[slot] : ""; },
+                    v =>
+                    {
+                        var k = (s.WeaponWheelSlotKeys ?? AppSettings.DefaultWheelKeys()).ToArray();
+                        if (k.Length < 8) Array.Resize(ref k, 8);
+                        k[slot] = v; s.WeaponWheelSlotKeys = k;
+                    },
+                    tip: $"Picks the {slotNames[slot]} slot of the Loadout (weapon) wheel.");
+            }
+        }
 
         string warn = _hkMsg;
         if (string.IsNullOrEmpty(warn) && clashes.Count > 0)
@@ -1698,8 +1715,8 @@ public partial class MainWindow : Window
         reset.Click += (_, _) => { _engine.Capture = null; _hkMsg = ""; s.ResetHotkeys(); HkApply(); };
         var wheelChk = new CheckBox
         {
-            Content = "1–8 = weapon wheel slots", IsChecked = s.WeaponWheelKeys, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0),
-            ToolTip = "Number keys 1-8 pick a Loadout wheel slot: 1 = top, then clockwise (top-right, right, bottom-right, bottom, bottom-left, left, top-left).\n" +
+            Content = "Weapon wheel slot keys", IsChecked = s.WeaponWheelKeys, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0),
+            ToolTip = "Keys that pick a Loadout wheel slot (1-8 by default; change them in the Wheel slot boxes): slot 1 = top, then clockwise.\n" +
                       "The wheel button (LB, or RB in the Left-Handed layout) is held while the look stick points at the slot, then released."
         };
         wheelChk.Click += (_, _) => { s.WeaponWheelKeys = wheelChk.IsChecked == true; HkApply(); };
@@ -1811,11 +1828,6 @@ public partial class MainWindow : Window
             Text = "Scenario Auto-Switching",
             FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 6, 0, 4)
         });
-        AddCheck(c1, "Auto-toggle On Foot ↔ Vehicles when pressing [F] (Enter / Exit Vehicle)", AppSettings.Instance.AutoSwitchVehicleOnF, v =>
-        {
-            AppSettings.Instance.AutoSwitchVehicleOnF = v;
-            AppSettings.Instance.Save();
-        });
         AddCheck(c1, "Auto-switch to Aiming scenario while holding Right-Click (On Foot only)", AppSettings.Instance.AutoSwitchAimOnRightClick, v =>
         {
             AppSettings.Instance.AutoSwitchAimOnRightClick = v;
@@ -1898,7 +1910,8 @@ public partial class MainWindow : Window
         c1.Children.Add(procs);
 
         // Button prompt overlay (draws the mapped key over the game's on-screen button prompts)
-        Card(sp, "BUTTON PROMPT OVERLAY", out var c4);
+        OverlayPanel.Children.Clear();
+        Card(OverlayPanel, "BUTTON PROMPT OVERLAY & VEHICLE DETECTOR", out var c4);
         BuildOverlayCard(c4, AddCheck, AddSlider);
 
         // Updates & Driver Card in Tab 5

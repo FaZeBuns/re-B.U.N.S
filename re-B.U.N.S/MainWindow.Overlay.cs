@@ -169,7 +169,6 @@ public partial class MainWindow
             AppSettings.Instance.OverlayTargetProcess = p.Exe;
             AppSettings.Instance.OverlayTargetTitle = p.Hint;
             AppSettings.Instance.Save();
-            UpdateCaptureVisibility();
         };
         refresh.Click += (_, _) => Fill();
         Fill();
@@ -180,12 +179,6 @@ public partial class MainWindow
         {
             Text = "Playing in a browser (play.xbox.com)? Pick that browser window. The overlay then reads only that window, so other windows on top don't matter.",
             FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6)
-        });
-        addCheck(c, "Show overlay in screen shares & recordings (Discord, OBS)", s.OverlayShowInCapture, v => { s.OverlayShowInCapture = v; s.Save(); UpdateCaptureVisibility(); });
-        c.Children.Add(new TextBlock
-        {
-            Text = "Needs a game window picked above (not \"Screen the mouse is locked to\"). In Discord, share your Screen, not the browser window.",
-            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 4)
         });
         var borderBtn = new Button
         {
@@ -201,18 +194,10 @@ public partial class MainWindow
             FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
         });
 
-        // Automatic On Foot / Vehicles from the HUD
-        addCheck(c, "Auto-switch On Foot ↔ Vehicles (reads the minimap)", s.AutoScenarioFromHud, v => { s.AutoScenarioFromHud = v; s.Save(); });
-        c.Children.Add(new TextBlock
-        {
-            Text = "Minimap at the bottom left without the money at the top right = in a vehicle; no minimap = on foot. Pressing D-pad down (minimap + money) changes nothing. Works even with the prompt overlay off, while the pad is locked. Needs the stream full screen in the game window above.",
-            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8)
-        });
-
         addCheck(c, "Auto-switch On Foot ↔ Vehicles (vehicle detector, EXPERIMENTAL)", s.AutoScenarioFromPicture, v => { s.AutoScenarioFromPicture = v; s.Save(); });
         c.Children.Add(new TextBlock
         {
-            Text = "A small image model trained on recorded gameplay looks at the game about 5 times a second and switches only when it has been sure for about a second. Still learning: it needs more recorded driving (record samples with this off), and the status line shows how sure it is. Replaces the minimap switch above when both are on. Aiming / Melee are left alone; F1-F4 still work.",
+            Text = "A small image model trained on recorded gameplay looks at the game about 5 times a second and switches only when it has been sure for about a second. Still learning: it needs more recorded driving (record samples with this off), and the status line shows how sure it is. Aiming / Melee are left alone; F1-F4 still work.",
             FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8)
         });
 
@@ -220,7 +205,7 @@ public partial class MainWindow
         addCheck(c, "Record scenario samples (for the vehicle detector)", s.RecordScenarioSamples, v => { s.RecordScenarioSamples = v; s.Save(); });
         c.Children.Add(new TextBlock
         {
-            Text = "While the pad is locked, saves a small screenshot about once a second into a folder named after the current scenario. Keep the scenario right with F1-F4 as you play (the minimap auto-switch is paused while recording). Frames from the first 2 s after a scenario change, and frames that barely changed, are skipped. Even with the prompt overlay off, the stream must be the game window above.",
+            Text = "While the pad is locked, saves a small screenshot about once a second into a folder named after the current scenario. Keep the scenario right with F1-F4 as you play (the vehicle detector is paused while recording). Frames from the first 2 s after a scenario change, and frames that barely changed, are skipped. Even with the prompt overlay off, the stream must be the game window above.",
             FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 4)
         });
         var samplesBtn = new Button
@@ -236,15 +221,6 @@ public partial class MainWindow
         samplesBtn.ToolTipOpening += (_, _) => samplesBtn.ToolTip = "Saved so far: " + SampleRecorder.Summary();
         c.Children.Add(samplesBtn);
 
-        var traceBtn = new Button
-        {
-            Content = "Record label trace (60 s)", HorizontalAlignment = HorizontalAlignment.Left,
-            Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 0, 8),
-            ToolTip = "For fixing choppy labels: click, then within 60 s move around with a prompt on screen. Saves label-trace.csv next to crash.log."
-        };
-        traceBtn.Click += (_, _) => _ovWindow?.StartTrace(60);
-        c.Children.Add(traceBtn);
-
         // Teach
         _ovTeachBtn = new Button { Content = "Teach icon (3 s countdown)", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(14, 6, 14, 6) };
         _ovTeachBtn.Click += (_, _) => StartTeachCountdown();
@@ -258,13 +234,6 @@ public partial class MainWindow
         c.Children.Add(_ovIconList);
         RefreshOverlayIconList();
 
-        addSlider(c, "Icon brightness threshold (prompt glyphs must be brighter than this)", 120, 250, Math.Clamp(s.OverlayBrightThreshold, 120, 250), v =>
-        {
-            s.OverlayBrightThreshold = v;
-            _ovSaveTimer?.Stop();
-            _ovSaveTimer?.Start();
-        });
-        addCheck(c, "Thorough mode (slower, max 3 scans/s — for icons that are not bright)", s.OverlayThoroughMode, v => { s.OverlayThoroughMode = v; s.Save(); });
         addSlider(c, "Match sensitivity (higher = stricter)", 0.55, 0.95, Math.Clamp(s.OverlayMatchScore, 0.55, 0.95), v =>
         {
             s.OverlayMatchScore = v;
@@ -317,16 +286,8 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>The overlay may be visible to screen captures only while the detector reads the game window itself.</summary>
-    void UpdateCaptureVisibility()
-    {
-        try { _ovWindow?.SetCaptureVisible(AppSettings.Instance.OverlayShowInCapture && _ovDetector != null && _ovDetector.WindowCaptureActive); }
-        catch (Exception ex) { PromptLog.Write("Capture visibility change failed", ex); }
-    }
-
     void UpdateOverlayStatus()
     {
-        UpdateCaptureVisibility();
         if (_ovStatus == null || _ovDetector == null) return;
         try
         {

@@ -194,6 +194,13 @@
                         </Grid>
                     </TabItem>
 
+                    <!-- TAB: BUTTON PROMPT OVERLAY + VEHICLE DETECTOR -->
+                    <TabItem Header="OVERLAY">
+                        <ScrollViewer Margin="0,16,0,0" VerticalScrollBarVisibility="Auto" PreviewMouseWheel="ScrollViewer_PreviewMouseWheel">
+                            <StackPanel x:Name="OverlayPanel" Background="Transparent" Margin="4,0,16,16" MaxWidth="780" HorizontalAlignment="Left"/>
+                        </ScrollViewer>
+                    </TabItem>
+
                     <!-- TAB 3: KEYBOARD & MOUSE SCHEMATIC -->
                     <TabItem Header="KEYBOARD &amp; MOUSE">
                         <Grid Margin="0,16,0,0">

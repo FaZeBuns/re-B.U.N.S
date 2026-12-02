@@ -144,7 +144,6 @@ public sealed class Engine : IDisposable
     /// Set by the HUD check while a wanted level pauses minimap switching: F in the Vehicles scenario can only be
     /// "exit vehicle" (safes are cracked on foot), so it switches to On Foot.
     /// </summary>
-    public volatile bool WantedExitOnF;
 
     /// <summary>Switch scenario from outside the input hooks (e.g. HUD-based auto switching); thread-safe like the hotkeys.</summary>
     public void SetScenario(string scenario)
@@ -188,7 +187,9 @@ public sealed class Engine : IDisposable
     long _wheelStart;               // TickCount64 when its key was pressed
     /// <summary>Loadout wheel slot directions (degrees clockwise from up), measured on the game's wheel: 1 = top, clockwise.</summary>
     static readonly double[] WheelSlotDeg = { 0, 56, 90, 126, 180, 234, 270, 304 };
-    const int WheelStickDelayMs = 120, WheelStickAfterMs = 150;
+    // The stick only moves once the wheel is open (it opens partway into the hold); pushing it earlier turned the camera.
+    const int WheelStickLeadMs = 300, WheelStickMinMs = 300, WheelStickAfterMs = 150;
+    readonly int[] _hkWheel = new int[8]; // key codes for Loadout slots 1-8 (0 = none)
     volatile bool _hkLockWin, _hkLockTilde, _hkStopCtrlAlt;
 
     static int HotkeyCode(string name)
@@ -211,6 +212,8 @@ public sealed class Engine : IDisposable
         _hkStop = HotkeyCode(s.HotkeyStop);
         _hkStopCtrlAlt = s.StopRequiresCtrlAlt;
         _hkTeach = HotkeyCode(s.HotkeyTeach);
+        var wk = s.WeaponWheelSlotKeys ?? AppSettings.DefaultWheelKeys();
+        for (int i = 0; i < _hkWheel.Length; i++) _hkWheel[i] = i < wk.Length ? HotkeyCode(wk[i]) : 0;
         // Stick hold also accepts the middle / side mouse buttons (it's used together with the mouse)
         int hold = string.IsNullOrWhiteSpace(s.HotkeyStickHold) ? 0 : InputNames.ToCode(s.HotkeyStickHold);
         _hkHold = hold is > 3 and < 0x100 ? hold : 0;
@@ -474,11 +477,12 @@ public sealed class Engine : IDisposable
         }
 
         // Weapon wheel: top-row 1-8 pick a Loadout slot (takes priority over bindings on those keys)
-        if (code is >= 0x31 and <= 0x38 && (Active || _swallowedDown[code]) && AppSettings.Instance.WeaponWheelKeys)
+        int wheelIdx = AppSettings.Instance.WeaponWheelKeys ? Array.IndexOf(_hkWheel, code) : -1;
+        if (wheelIdx >= 0 && code != 0 && (Active || _swallowedDown[code]))
         {
             if (isDown)
             {
-                if (!_swallowedDown[code] && Active) { Volatile.Write(ref _wheelStart, Environment.TickCount64); _wheelSlot = code - 0x31; }
+                if (!_swallowedDown[code] && Active) { Volatile.Write(ref _wheelStart, Environment.TickCount64); _wheelSlot = wheelIdx; }
                 _swallowedDown[code] = true;
             }
             else _swallowedDown[code] = false;
@@ -502,29 +506,6 @@ public sealed class Engine : IDisposable
             if (code == _hkMelee) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Melee"; StateChanged?.Invoke(); return (IntPtr)1; }
             if (code == _hkAiming) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Aiming"; StateChanged?.Invoke(); return (IntPtr)1; }
 
-            // Wanted level (HUD switching paused): F while in Vehicles = exit vehicle -> On Foot
-            if (code == 0x46 && !_down[code] && WantedExitOnF && !AppSettings.Instance.AutoSwitchVehicleOnF &&
-                CurrentScenario.Equals("Land / Water Vehicles", StringComparison.OrdinalIgnoreCase))
-            {
-                CurrentScenario = "On Foot";
-                StateChanged?.Invoke();
-                PromptLog.Write("HUD: F while wanted in Vehicles -> On Foot");
-            }
-
-            // Optional: Auto-toggle On Foot <-> Vehicles when tapping F (Enter / Exit Vehicle)
-            if (code == 0x46 && !_down[code] && AppSettings.Instance.AutoSwitchVehicleOnF)
-            {
-                if (CurrentScenario.Equals("On Foot", StringComparison.OrdinalIgnoreCase))
-                {
-                    CurrentScenario = "Land / Water Vehicles";
-                    StateChanged?.Invoke();
-                }
-                else if (CurrentScenario.Equals("Land / Water Vehicles", StringComparison.OrdinalIgnoreCase))
-                {
-                    CurrentScenario = "On Foot";
-                    StateChanged?.Invoke();
-                }
-            }
         }
 
         if (!isDown && _swallowedDown[code])
@@ -868,7 +849,7 @@ public sealed class Engine : IDisposable
                     {
                         var wheelBtn = p.LayoutId == GtaLayoutId.LeftHanded ? PadTarget.RB : PadTarget.LB;
                         if (el < hold) btnMask |= 1u << (int)wheelBtn;
-                        if (el >= WheelStickDelayMs)
+                        if (el >= Math.Max(WheelStickMinMs, hold - WheelStickLeadMs))
                         {
                             double a = WheelSlotDeg[ws] * Math.PI / 180;
                             if (p.Mouse.Stick == MouseStick.Left) { lx = Math.Sin(a); ly = Math.Cos(a); }

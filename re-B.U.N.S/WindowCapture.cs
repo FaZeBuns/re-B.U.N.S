@@ -157,10 +157,6 @@ public sealed class WindowCapture : IDisposable
         _session.StartCapture();
     }
 
-    /// <summary>Label-motion trace: every frame's arrival time (Stopwatch ticks) while on.</summary>
-    public static volatile bool TraceArrivals;
-    public static readonly System.Collections.Concurrent.ConcurrentQueue<long> Arrivals = new();
-
     void OnFrameArrived(Direct3D11CaptureFramePool pool, object _)
     {
         try
@@ -171,7 +167,6 @@ public sealed class WindowCapture : IDisposable
             // Arrival time. (SystemRelativeTime reads ~11 ms in the FUTURE on Chrome windows, which disabled the label
             // motion's prediction and made labels trail the icon.)
             long stamp = Stopwatch.GetTimestamp();
-            if (TraceArrivals) Arrivals.Enqueue(stamp);
             lock (_lock)
             {
                 if (_closed || _pool == null) return;
