@@ -418,59 +418,20 @@ public class Profile
 
     public Profile Clone() => JsonSerializer.Deserialize<Profile>(JsonSerializer.Serialize(this, Json), Json);
 
-    // ---- Sharing: a one-line code (compressed JSON, fits a Discord message) or a .rebuns file (plain JSON) ----
-    public const string SharePrefix = "REBUNS1:";
-    static readonly JsonSerializerOptions CompactJson = new() { Converters = { new JsonStringEnumConverter() } };
-
-    public string ToShareCode()
-    {
-        var raw = JsonSerializer.SerializeToUtf8Bytes(this, CompactJson);
-        using var ms = new MemoryStream();
-        using (var br = new System.IO.Compression.BrotliStream(ms, System.IO.Compression.CompressionLevel.SmallestSize)) br.Write(raw);
-        return SharePrefix + Convert.ToBase64String(ms.ToArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-    }
-
+    // ---- Sharing: a .rebuns file is the profile as readable JSON ----
     public string ToShareFile() => JsonSerializer.Serialize(this, Json);
 
-    /// <summary>Reads a share code or a shared profile's JSON. Throws a readable error for anything else.</summary>
+    /// <summary>Reads a shared .rebuns / .json profile. Throws a readable error for anything else.</summary>
     public static Profile FromShared(string text)
     {
         text = (text ?? "").Trim();
-        string json;
-        int at = text.IndexOf(SharePrefix, StringComparison.OrdinalIgnoreCase);
-        if (at >= 0)
-        {
-            var b64 = new string(text[(at + SharePrefix.Length)..].TakeWhile(c => char.IsLetterOrDigit(c) || c is '-' or '_').ToArray())
-                .Replace('-', '+').Replace('_', '/');
-            b64 = b64.PadRight(b64.Length + (4 - b64.Length % 4) % 4, '=');
-            byte[] packed;
-            try { packed = Convert.FromBase64String(b64); }
-            catch { throw new InvalidDataException("The share code is incomplete or damaged - copy the whole code and try again."); }
-            try
-            {
-                using var br = new System.IO.Compression.BrotliStream(new MemoryStream(packed), System.IO.Compression.CompressionMode.Decompress);
-                using var outMs = new MemoryStream();
-                var buf = new byte[16384]; int n;
-                while ((n = br.Read(buf, 0, buf.Length)) > 0)
-                {
-                    outMs.Write(buf, 0, n);
-                    if (outMs.Length > 4_000_000) throw new InvalidDataException("The share code is too large to be a profile.");
-                }
-                json = System.Text.Encoding.UTF8.GetString(outMs.ToArray());
-            }
-            catch (InvalidDataException) { throw; }
-            catch { json = ""; }
-            if (!json.TrimStart().StartsWith("{"))
-                throw new InvalidDataException("The share code is incomplete or damaged - copy the whole code and try again.");
-        }
-        else if (text.StartsWith("{")) json = text;
-        else throw new InvalidDataException($"That isn't a re-B.U.N.S share code (they start with {SharePrefix}).");
+        if (!text.StartsWith("{")) throw new InvalidDataException("That file isn't a re-B.U.N.S profile.");
 
         Profile p;
-        try { p = JsonSerializer.Deserialize<Profile>(json, Json); }
-        catch (Exception ex) { throw new InvalidDataException("The shared profile couldn't be read: " + ex.Message); }
+        try { p = JsonSerializer.Deserialize<Profile>(text, Json); }
+        catch (Exception ex) { throw new InvalidDataException("The profile file couldn't be read: " + ex.Message); }
         p?.Bindings?.RemoveAll(b => b == null);
-        if (p == null || p.Bindings == null || p.Bindings.Count == 0) throw new InvalidDataException("The shared profile has no bindings.");
+        if (p == null || p.Bindings == null || p.Bindings.Count == 0) throw new InvalidDataException("The profile file has no bindings.");
         p.Mouse ??= new();
         p.Processes ??= new();
         if (string.IsNullOrWhiteSpace(p.Name)) p.Name = "Shared Profile";

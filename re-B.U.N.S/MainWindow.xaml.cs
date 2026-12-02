@@ -2025,34 +2025,6 @@ public partial class MainWindow : Window
             MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
-    void CopyShareCode_Click(object s, RoutedEventArgs e)
-    {
-        if (_cur == null) return;
-        SyncProfile();
-        try
-        {
-            var code = _cur.ToShareCode();
-            Clipboard.SetText(code);
-            MessageBox.Show($"Share code for '{_cur.Name}' copied ({code.Length} characters).\n\nPaste it in Discord or a message. Others add it with SHARE PROFILES → Paste Code.",
-                "Share Code Copied", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
-        catch (Exception ex) { MessageBox.Show("Couldn't copy the share code: " + ex.Message); }
-    }
-
-    void PasteShareCode_Click(object s, RoutedEventArgs e)
-    {
-        string text = "";
-        try { text = Clipboard.ContainsText() ? Clipboard.GetText() : ""; } catch { }
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            MessageBox.Show($"Copy a share code first (it starts with {Profile.SharePrefix}), then press Paste Code.", "re-B.U.N.S",
-                MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-        try { AddSharedProfile(Profile.FromShared(text)); }
-        catch (Exception ex) { MessageBox.Show(ex.Message, "Couldn't Add Profile", MessageBoxButton.OK, MessageBoxImage.Warning); }
-    }
-
     void ExportProfile_Click(object s, RoutedEventArgs e)
     {
         if (_cur == null) return;

@@ -266,8 +266,6 @@
                                         </UniformGrid>
                                         <TextBlock Text="SHARE PROFILES" Foreground="{StaticResource Accent}" FontWeight="Bold" FontSize="11" Margin="0,8,0,2"/>
                                         <UniformGrid Columns="2">
-                                            <Button Content="🔗  Copy Code" Click="CopyShareCode_Click" ToolTip="Copy this profile as a one-line code you can paste in Discord or a message"/>
-                                            <Button Content="📋  Paste Code" Click="PasteShareCode_Click" ToolTip="Add a profile from a share code on your clipboard"/>
                                             <Button Content="💾  Export File" Click="ExportProfile_Click" ToolTip="Save this profile as a .rebuns file to send to someone"/>
                                             <Button Content="📥  Import File" Click="Import_Click" ToolTip="Add a profile from a .rebuns file or a reWASD config"/>
                                         </UniformGrid>
