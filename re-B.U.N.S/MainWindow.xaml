@@ -101,8 +101,7 @@
                                     </Border>
 
                                     <!-- Tap vs Hold Schematic View Switcher -->
-                                    <TextBlock Text="SCHEMATIC ACTION VIEW" FontSize="12.5" FontWeight="ExtraBold" Foreground="{StaticResource Dim}" Margin="0,14,0,6"/>
-                                    <UniformGrid Columns="3" Margin="0,0,0,12">
+                                    <UniformGrid Columns="3" Margin="0,12,0,12">
                                         <Button x:Name="ViewBothBtn" Content="TAP + HOLD" Click="HoldView_Click" Tag="0" FontSize="11" FontWeight="ExtraBold" Padding="6,6"/>
                                         <Button x:Name="ViewTapBtn" Content="TAP ONLY" Click="HoldView_Click" Tag="1" FontSize="11" FontWeight="ExtraBold" Padding="6,6"/>
                                         <Button x:Name="ViewHoldBtn" Content="◎ HOLD ONLY" Click="HoldView_Click" Tag="2" FontSize="11" FontWeight="ExtraBold" Padding="6,6"/>
