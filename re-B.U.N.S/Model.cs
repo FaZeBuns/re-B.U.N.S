@@ -13,12 +13,13 @@ public enum PadTarget
     LStickUp, LStickDown, LStickLeft, LStickRight,
     RStickUp, RStickDown, RStickLeft, RStickRight,
     RStickRotate, // overlay only ("rotate the right stick" prompt, e.g. the key cloner); never sent to the pad
+    RStickUpDown, // overlay only ("move the right stick up/down" prompt, e.g. scrolling); never sent to the pad
 }
 
 public static class PadTargets
 {
     /// <summary>Targets a key can be bound to (excludes overlay-only ones).</summary>
-    public static readonly PadTarget[] Bindable = Enum.GetValues<PadTarget>().Where(t => t != PadTarget.RStickRotate).ToArray();
+    public static readonly PadTarget[] Bindable = Enum.GetValues<PadTarget>().Where(t => t is not (PadTarget.RStickRotate or PadTarget.RStickUpDown)).ToArray();
 }
 
 /// <summary>How the physical key / mouse button triggers the binding.</summary>
@@ -99,6 +100,7 @@ public static class ControllerNames
             PadTarget.RStickLeft => "Right Stick ←",
             PadTarget.RStickRight => "Right Stick →",
             PadTarget.RStickRotate => "Right Stick ⟳",
+            PadTarget.RStickUpDown => "Right Stick ↕",
             _ => target.ToString()
         },
         _ => target switch
@@ -129,6 +131,7 @@ public static class ControllerNames
             PadTarget.RStickLeft => "Right Stick ←",
             PadTarget.RStickRight => "Right Stick →",
             PadTarget.RStickRotate => "Right Stick ⟳",
+            PadTarget.RStickUpDown => "Right Stick ↕",
             _ => target.ToString()
         }
     };

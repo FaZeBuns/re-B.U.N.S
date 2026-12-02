@@ -256,7 +256,7 @@ public sealed class PromptIconStore
     }
 
     /// <summary>Bump when the icons in re-B.U.N.S/PromptIcons change so existing installs get the new set.</summary>
-    public const int BundledVersion = 3; // 2: L3/R3 re-cut with their arrow; 3: right stick down (hotwiring) + rotate (key cloner)
+    public const int BundledVersion = 4; // 2: L3/R3 re-cut with their arrow; 3: right stick down (hotwiring) + rotate (key cloner); 4: right stick up/down (scrolling)
     const int BundledTeachHeight = 2160; // the built-in icons were cut from a 3840x2160 capture
 
     /// <summary>
@@ -1250,7 +1250,7 @@ public sealed class PromptDetector : IDisposable
     }
 
     const double WinMargin = 0.05; // the winning button must beat the best different button by this much
-    const double RawFillMin = 0.65; // raw-mask candidates must fill this much of their box (discs yes, text strokes no)
+    const double RawFillMin = 0.58; // raw-mask candidates must fill this much of their box (discs yes, text strokes no; R discs with arrows ~0.6)
     // D-pad icons carry little detail (one white arm on a plain grey cross), so they get extra checks.
     // Tuned on a live 1080p capture of the stream (real D-pads differ from the template by 11-22 levels after
     // compression) and a prompt-free cluttered scene (stays at 0 false D-pads).
@@ -1261,7 +1261,7 @@ public sealed class PromptDetector : IDisposable
     // "R" disc prompts (hotwire: right stick down, key cloner: rotate) are a letter in a white disc, like B / A / X / Y.
     // Measured: the plain R disc scores 0.67-0.75 on real B / A / X icons, the real icons score 0.9+.
     const double RDiscMinScore = 0.82, RDiscMargin = 0.10, RDiscKeep = 0.88; // keep: B under heavy compression still reaches 0.83, real R discs 0.95+
-    static bool IsRDiscTarget(PadTarget t) => t is PadTarget.RStickDown or PadTarget.RStickRotate;
+    static bool IsRDiscTarget(PadTarget t) => t is PadTarget.RStickDown or PadTarget.RStickRotate or PadTarget.RStickUpDown;
     static bool IsRDisc(Tpl t) => IsRDiscTarget(t.Icon.Target);
 
     /// <summary>
@@ -1602,11 +1602,14 @@ public sealed class PromptOverlayWindow : Window
             PadTarget.RStickUp or PadTarget.LStickUp => "Up", PadTarget.RStickDown or PadTarget.LStickDown => "Down",
             PadTarget.RStickLeft or PadTarget.LStickLeft => "Left", PadTarget.RStickRight or PadTarget.LStickRight => "Right",
             PadTarget.RStickRotate => "Rotate",
+            PadTarget.RStickUpDown => "UpDown",
             _ => null
         };
         var stick = _profile()?.Mouse?.Stick ?? MouseStick.None;
-        bool right = t is PadTarget.RStickUp or PadTarget.RStickDown or PadTarget.RStickLeft or PadTarget.RStickRight or PadTarget.RStickRotate;
+        bool right = t is PadTarget.RStickUp or PadTarget.RStickDown or PadTarget.RStickLeft or PadTarget.RStickRight or PadTarget.RStickRotate or PadTarget.RStickUpDown;
         if (dir == null || stick == MouseStick.None || (stick == MouseStick.Right) != right) return (text, true, keys, false);
+        // Scrolling (up/down) is just moving the mouse; holding a stick position (hotwire, key cloner) needs the stick-hold key.
+        if (dir == "UpDown") return ("MouseMoveUpDown", false, new List<string> { "MouseMoveUpDown" }, false);
         var combo = new List<string>();
         string hold = AppSettings.Instance.HotkeyStickHold;
         if (!string.IsNullOrWhiteSpace(hold)) combo.Add(hold);

@@ -205,7 +205,7 @@ public sealed class Engine : IDisposable
             foreach (var b in p.Bindings)
             {
                 int c = InputNames.ToCode(b.Input);
-                if (c <= 0 || b.Target is PadTarget.None or PadTarget.RStickRotate) continue;
+                if (c <= 0 || b.Target is PadTarget.None or PadTarget.RStickRotate or PadTarget.RStickUpDown) continue;
                 list.Add(new CBind(c, b));
                 mapped[c] = true;
             }

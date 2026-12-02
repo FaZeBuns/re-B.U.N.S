@@ -24,7 +24,7 @@ public static class KeyIcons
     static Brush Frozen(Brush b) { b.Freeze(); return b; }
 
     static bool IsMouse(string input) => input is "Mouse1" or "Mouse2" or "Mouse3" or "Mouse4" or "Mouse5" or "WheelUp" or "WheelDown";
-    static bool IsMouseMove(string input) => input is "MouseMoveUp" or "MouseMoveDown" or "MouseMoveLeft" or "MouseMoveRight" or "MouseMoveRotate";
+    static bool IsMouseMove(string input) => input is "MouseMoveUp" or "MouseMoveDown" or "MouseMoveLeft" or "MouseMoveRight" or "MouseMoveRotate" or "MouseMoveUpDown";
 
     /// <summary>Short keycap text (the overlay is small).</summary>
     public static string CapText(string input) => input switch
@@ -140,6 +140,20 @@ public static class KeyIcons
             double nx = Math.Cos(210 * Math.PI / 180), ny = Math.Sin(210 * Math.PI / 180);
             var head = new PointCollection { new(tip.X + tx * hl, tip.Y + ty * hl), new(tip.X + nx * hl * 0.75, tip.Y + ny * hl * 0.75), new(tip.X - nx * hl * 0.75, tip.Y - ny * hl * 0.75) };
             c.Children.Add(new Polygon { Points = head, Fill = Accent, Stroke = CapEdge, StrokeThickness = Math.Max(1, h * 0.045), StrokeLineJoin = PenLineJoin.Round });
+            return c;
+        }
+        if (dir == "UpDown")
+        {
+            // double-headed vertical arrow
+            double cx2 = mw + aw / 2, cy2 = h / 2, L2 = h * 0.4, hw2 = h * 0.16, hl2 = h * 0.17, sw2 = Math.Max(1.6, h * 0.065);
+            var pts2 = new PointCollection
+            {
+                new(cx2, cy2 - L2), new(cx2 + hw2, cy2 - L2 + hl2), new(cx2 + sw2, cy2 - L2 + hl2), new(cx2 + sw2, cy2 + L2 - hl2),
+                new(cx2 + hw2, cy2 + L2 - hl2), new(cx2, cy2 + L2), new(cx2 - hw2, cy2 + L2 - hl2), new(cx2 - sw2, cy2 + L2 - hl2),
+                new(cx2 - sw2, cy2 - L2 + hl2), new(cx2 - hw2, cy2 - L2 + hl2)
+            };
+            c.Children.Add(new Polygon { Points = pts2, Fill = Shadow, RenderTransform = new TranslateTransform(0.5, 1.5) });
+            c.Children.Add(new Polygon { Points = pts2, Fill = Accent, Stroke = CapEdge, StrokeThickness = Math.Max(1, h * 0.045), StrokeLineJoin = PenLineJoin.Round });
             return c;
         }
         // Arrow (shaft + head), accent fill with a dark outline, centred in the column right of the mouse
