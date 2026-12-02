@@ -1608,8 +1608,7 @@ public sealed class PromptOverlayWindow : Window
         var stick = _profile()?.Mouse?.Stick ?? MouseStick.None;
         bool right = t is PadTarget.RStickUp or PadTarget.RStickDown or PadTarget.RStickLeft or PadTarget.RStickRight or PadTarget.RStickRotate or PadTarget.RStickUpDown;
         if (dir == null || stick == MouseStick.None || (stick == MouseStick.Right) != right) return (text, true, keys, false);
-        // Scrolling (up/down) is just moving the mouse; holding a stick position (hotwire, key cloner) needs the stick-hold key.
-        if (dir == "UpDown") return ("MouseMoveUpDown", false, new List<string> { "MouseMoveUpDown" }, false);
+        // Stick-hold key + move the mouse that way (the stick stays where the mouse puts it while the key is held).
         var combo = new List<string>();
         string hold = AppSettings.Instance.HotkeyStickHold;
         if (!string.IsNullOrWhiteSpace(hold)) combo.Add(hold);
