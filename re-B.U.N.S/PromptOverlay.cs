@@ -760,15 +760,30 @@ public sealed class PromptDetector : IDisposable
 
     // ---- HUD-based On Foot / Vehicles switching ----
     HudScenario _hud;
-    bool HudWanted => AppSettings.Instance.AutoScenarioFromHud && _engine.Running && _engine.Locked;
+    // The frame is read for either the minimap auto-switch or the sample recorder (which turns the auto-switch off:
+    // its labels must come from the scenario the player sets).
+    bool HudWanted => (AppSettings.Instance.AutoScenarioFromHud || AppSettings.Instance.RecordScenarioSamples) && _engine.Running && _engine.Locked;
+    static bool HudSwitchOn => AppSettings.Instance.AutoScenarioFromHud && !AppSettings.Instance.RecordScenarioSamples;
     /// <summary>What the HUD check sees right now ("" when off).</summary>
-    public string HudStatus => HudWanted ? (_hud?.Seen ?? "") : "";
+    public string HudStatus => !HudWanted ? "" : AppSettings.Instance.RecordScenarioSamples
+        ? $"recording samples ({_rec?.Saved ?? 0} this session)" : (_hud?.Seen ?? "");
 
-    readonly Cv.Mat _starBgra = new(), _barBgra = new();
+    readonly Cv.Mat _starBgra = new(), _barBgra = new(), _fullBgra = new();
+    SampleRecorder _rec;
 
     void CheckHud()
     {
         if (!HudWanted) { _hud?.Reset(); _engine.WantedExitOnF = false; return; }
+        if (AppSettings.Instance.RecordScenarioSamples)
+        {
+            try
+            {
+                var full = new Drw.Rectangle(0, 0, _gray.Width, _gray.Height);
+                (_rec ??= new SampleRecorder()).Offer(_engine.CurrentScenario, m => ReadColor(full, m), _fullBgra);
+            }
+            catch (Exception ex) { PromptLog.Write("Sample recording failed", ex); }
+        }
+        if (!HudSwitchOn) { _hud?.Reset(); _engine.WantedExitOnF = false; return; }
         try
         {
             bool haveStar = ReadColor(HudScenario.StarArea(_gray.Width, _gray.Height), _starBgra);
@@ -1594,6 +1609,15 @@ public sealed class PromptOverlayWindow : Window
     const double BrakePx = 2, BrakeFactor = 0.3; // icon fell this far short of the prediction: it's stopping -> cut velocity
     const double SnapDip = 160;       // jumps larger than this snap instead of gliding
     Drw.Rectangle _placedRect;
+    // The window only covers a box around the labels (target-relative px), not the whole game: a WPF window with
+    // AllowsTransparency is drawn on the CPU and the whole bitmap is handed to Windows on every label move, so a
+    // full-screen one (8 MB per frame at 1080p) could not keep up at 60+ fps and labels stuttered / trailed.
+    // The canvas keeps target-DIP coordinates; _shift moves it so the window's box shows the right part.
+    Drw.Rectangle _viewPx;
+    Rect _viewDip = Rect.Empty;
+    double _k = 1;
+    readonly TranslateTransform _shift = new();
+    const double ViewMarginDip = 160, ViewKeepDip = 24;
 
     static readonly Brush BadgeBg = Frozen(new SolidColorBrush(Color.FromArgb(0xE0, 0x1E, 0x0E, 0x26)));
     static readonly Brush BadgeBorder = Frozen(new SolidColorBrush(Color.FromRgb(0xF6, 0x87, 0xB3)));
@@ -1613,6 +1637,7 @@ public sealed class PromptOverlayWindow : Window
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.Manual;
         Left = -32000; Top = -32000; Width = 10; Height = 10;
+        _canvas.RenderTransform = _shift;
         Content = _canvas;
         Closed += (_, _) => StopAnimating();
         SourceInitialized += (_, _) =>
@@ -1704,6 +1729,7 @@ public sealed class PromptOverlayWindow : Window
             if (_canvas.Children.Count > 0) _canvas.Children.Clear();
             _motion.Clear(); StopAnimating();
             _lastSig = null; _layoutSig = null;
+            if (IsVisible) PlaceView(new WindowInteropHelper(this).Handle); // shrink to 1 px: nothing over the game
             return;
         }
 
@@ -1718,15 +1744,16 @@ public sealed class PromptOverlayWindow : Window
         // Only move the window when the target actually moved.
         if (s.TargetRect != _placedRect)
         {
-            uint dpiBefore = OvNative.GetDpiForWindow(hwnd);
-            OvNative.SetTopmostPx(hwnd, s.TargetRect);
-            if (OvNative.GetDpiForWindow(hwnd) != dpiBefore) OvNative.SetTopmostPx(hwnd, s.TargetRect); // WM_DPICHANGED may have resized it
+            // new target: park a 1 px window on it first, so the DPI read below is that monitor's
             _placedRect = s.TargetRect;
+            _viewDip = Rect.Empty;
+            PlaceView(hwnd);
         }
 
         double dpi = OvNative.GetDpiForWindow(hwnd);
         if (dpi < 24) dpi = VisualTreeHelper.GetDpi(this).PixelsPerInchX;
         double k = 96.0 / dpi, ppd = dpi / 96.0;
+        if (k != _k) { _k = k; _viewDip = Rect.Empty; }
 
         // Match each hit to the label already showing that button nearby (hits may come in any order).
         int n = s.Hits.Length;
@@ -1760,6 +1787,7 @@ public sealed class PromptOverlayWindow : Window
         if (layoutSig == _layoutSig && sameOrder)
         {
             for (int i = 0; i < n; i++) Measure(_motion[i], s.Hits[i], k);
+            EnsureView(hwnd);
             StartAnimating();
             return;
         }
@@ -1786,7 +1814,47 @@ public sealed class PromptOverlayWindow : Window
             motions.Add(m);
         }
         _motion.Clear(); _motion.AddRange(motions);
+        EnsureView(hwnd);
         StartAnimating();
+    }
+
+    /// <summary>Moves / resizes the window when a label is about to leave its box (box = labels + a wide margin).</summary>
+    void EnsureView(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || _placedRect.IsEmpty) return;
+        Rect bounds = Rect.Empty;
+        foreach (FrameworkElement b in _canvas.Children)
+        {
+            double l = Canvas.GetLeft(b), t = Canvas.GetTop(b);
+            if (double.IsNaN(l) || double.IsNaN(t)) continue;
+            bounds.Union(new Rect(l, t, Math.Max(1, b.Width), Math.Max(1, b.Height)));
+        }
+        if (bounds.IsEmpty) { if (!_viewDip.IsEmpty || _viewPx.Width != 1) { _viewDip = Rect.Empty; PlaceView(hwnd); } return; }
+        var keep = bounds; keep.Inflate(ViewKeepDip, ViewKeepDip);
+        if (!_viewDip.IsEmpty && _viewDip.Contains(keep)) return;
+        var want = bounds; want.Inflate(ViewMarginDip, ViewMarginDip);
+        int x0 = Math.Max(0, (int)Math.Floor(want.Left / _k)), y0 = Math.Max(0, (int)Math.Floor(want.Top / _k));
+        int x1 = Math.Min(_placedRect.Width, (int)Math.Ceiling(want.Right / _k)), y1 = Math.Min(_placedRect.Height, (int)Math.Ceiling(want.Bottom / _k));
+        if (x1 <= x0 || y1 <= y0) return;
+        _viewPx = new Drw.Rectangle(x0, y0, x1 - x0, y1 - y0);
+        _viewDip = new Rect(x0 * _k, y0 * _k, (x1 - x0) * _k, (y1 - y0) * _k);
+        // labels near the game window's edge: the box is clipped there, so don't treat it as "about to leave"
+        if (x0 == 0) _viewDip = new Rect(_viewDip.Left - 1e5, _viewDip.Top, _viewDip.Width + 1e5, _viewDip.Height);
+        if (y0 == 0) _viewDip = new Rect(_viewDip.Left, _viewDip.Top - 1e5, _viewDip.Width, _viewDip.Height + 1e5);
+        if (x1 == _placedRect.Width) _viewDip.Width += 1e5;
+        if (y1 == _placedRect.Height) _viewDip.Height += 1e5;
+        _shift.X = -x0 * _k; _shift.Y = -y0 * _k;
+        OvNative.SetTopmostPx(hwnd, new Drw.Rectangle(_placedRect.X + x0, _placedRect.Y + y0, x1 - x0, y1 - y0));
+    }
+
+    /// <summary>No labels: a 1 px window at the game window's corner (stays shown: re-showing a transparent window flashes).</summary>
+    void PlaceView(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || _placedRect.IsEmpty) return;
+        _viewPx = new Drw.Rectangle(0, 0, 1, 1);
+        _viewDip = Rect.Empty;
+        _shift.X = 0; _shift.Y = 0;
+        OvNative.SetTopmostPx(hwnd, new Drw.Rectangle(_placedRect.X, _placedRect.Y, 1, 1));
     }
 
     /// <summary>Feeds one new icon measurement (centre, capture time) into a label's motion state.</summary>
@@ -1864,6 +1932,7 @@ public sealed class PromptOverlayWindow : Window
             Canvas.SetLeft(b, m.X - b.Width / 2); Canvas.SetTop(b, m.Y - b.Height / 2);
             if (Math.Abs(px - m.X) > 0.2 || Math.Abs(py - m.Y) > 0.2 || Math.Abs(m.U) + Math.Abs(m.W) > 0.002 || age < 150) moving = true;
         }
+        EnsureView(new WindowInteropHelper(this).Handle);
         if (!moving) StopAnimating(); // idle: no per-frame work while labels sit still
     }
 }

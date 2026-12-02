@@ -209,6 +209,26 @@ public partial class MainWindow
             FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8)
         });
 
+        // Training samples for the future On Foot / Vehicle image classifier
+        addCheck(c, "Record scenario samples (for the vehicle detector)", s.RecordScenarioSamples, v => { s.RecordScenarioSamples = v; s.Save(); });
+        c.Children.Add(new TextBlock
+        {
+            Text = "While the pad is locked, saves a small screenshot about once a second into a folder named after the current scenario. Keep the scenario right with F1-F4 as you play (the minimap auto-switch is paused while recording). Frames from the first 2 s after a scenario change, and frames that barely changed, are skipped. Even with the prompt overlay off, the stream must be the game window above.",
+            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 4)
+        });
+        var samplesBtn = new Button
+        {
+            Content = "Open samples folder", HorizontalAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 0, 8)
+        };
+        samplesBtn.Click += (_, _) =>
+        {
+            try { System.IO.Directory.CreateDirectory(SampleRecorder.Folder); System.Diagnostics.Process.Start("explorer.exe", SampleRecorder.Folder); } catch { }
+        };
+        samplesBtn.ToolTip = "Saved so far: " + SampleRecorder.Summary();
+        samplesBtn.ToolTipOpening += (_, _) => samplesBtn.ToolTip = "Saved so far: " + SampleRecorder.Summary();
+        c.Children.Add(samplesBtn);
+
         // Teach
         _ovTeachBtn = new Button { Content = "Teach icon (3 s countdown)", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(14, 6, 14, 6) };
         _ovTeachBtn.Click += (_, _) => StartTeachCountdown();
