@@ -224,8 +224,8 @@ public sealed class VehicleModel : IDisposable
         catch (Exception ex) { error = ex.Message; return null; }
     }
 
-    /// <summary>Probability (0..1) that this 256x144 BGRA frame is in a vehicle.</summary>
-    public double Classify(byte[] bgra)
+    /// <summary>(vehicle vs on foot, menu) probabilities for this 256x144 BGRA frame (see MenuSwitch.FromLogits).</summary>
+    public (double Vehicle, double Menu) Classify(byte[] bgra)
     {
         const int plane = InW * InH;
         var t = _input.Buffer.Span;
@@ -237,7 +237,7 @@ public sealed class VehicleModel : IDisposable
         }
         using var res = _session.Run(new[] { NamedOnnxValue.CreateFromTensor("x", _input) });
         var logits = res.First().AsEnumerable<float>().ToArray();
-        return 1.0 / (1.0 + Math.Exp(logits[0] - logits[1]));
+        return MenuSwitch.FromLogits(logits);
     }
 
     public void Dispose() => _session.Dispose();
@@ -313,12 +313,17 @@ public sealed class MacVehicleDetector : IDisposable
         }
         if (_model == null) return;
 
-        Update(_model.Classify(_small), now, lastF);
-        Status = (rec.Length > 0 ? rec + ", " : "") + $"vehicle {Average:P0}";
+        var (pv, pm) = _model.Classify(_small);
+        Update(pv, pm, now, lastF);
+        Status = (rec.Length > 0 ? rec + ", " : "") + (_menu.InMenu ? "menu" : $"vehicle {Average:P0}");
     }
 
-    void Update(double p, long now, long press)
+    readonly MenuSwitch _menu = new();
+
+    void Update(double p, double pMenu, long now, long press)
     {
+        // Menus use the On Foot controls; the previous controls come back when the menu closes.
+        if (_menu.Step(pMenu, _engine.CurrentScenario, _engine.SetScenario, null)) return;
         _recent.Enqueue(p);
         while (_recent.Count > Window) _recent.Dequeue();
         Average = _recent.Average();
@@ -342,13 +347,13 @@ public sealed class MacVehicleDetector : IDisposable
         return false;
     }
 
-    void Reset() { _recent.Clear(); _afterPress.Clear(); _armedDone = false; Average = -1; }
+    void Reset() { _recent.Clear(); _afterPress.Clear(); _armedDone = false; Average = -1; _menu.Reset(); }
 
     /// <summary>Self-test: loads the model and classifies a blank frame (checks ONNX Runtime loads on this Mac).</summary>
     public static double SelfTestClassify()
     {
         using var m = VehicleModel.TryCreate(out var err) ?? throw new Exception("Vehicle model failed to load: " + err);
-        return m.Classify(new byte[VehicleModel.InW * VehicleModel.InH * 4]);
+        return m.Classify(new byte[VehicleModel.InW * VehicleModel.InH * 4]).Vehicle;
     }
 
     public void Dispose() { _stop = true; _thread.Join(500); _model?.Dispose(); }

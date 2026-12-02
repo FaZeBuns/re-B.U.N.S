@@ -72,7 +72,8 @@ public static class Program
                 using var src = SkiaSharp.SKBitmap.Decode(f);
                 if (src == null) { Console.WriteLine($"{f}\tunreadable"); continue; }
                 using var small = src.Resize(new SkiaSharp.SKImageInfo(VehicleModel.InW, VehicleModel.InH, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul), SkiaSharp.SKFilterQuality.High);
-                Console.WriteLine($"{f}\t{m.Classify(small.Bytes):0.000}");
+                var (pv, pm) = m.Classify(small.Bytes);
+                Console.WriteLine($"{f}\t{pv:0.000}\tmenu {pm:0.000}");
             }
             return 0;
         }
@@ -220,6 +221,21 @@ public static class Program
         double pv = MacVehicleDetector.SelfTestClassify();
         if (double.IsNaN(pv) || pv < 0 || pv > 1) throw new Exception($"Vehicle model returned {pv}.");
         Console.WriteLine($"Vehicle detector model (ONNX Runtime) loaded, blank frame -> vehicle {pv:P0} ✓");
+
+        // 8b. Menus switch to On Foot and the previous scenario comes back when they close
+        {
+            var ms = new MenuSwitch(); string scen = MacEngine.ScenarioVehicles;
+            void Feed(double p, int n) { for (int i = 0; i < n; i++) ms.Step(p, scen, s => scen = s, null); }
+            Feed(0.9, 2); if (scen != MacEngine.ScenarioVehicles) throw new Exception("Menu switch: switched on 2 frames.");
+            Feed(0.9, 1); if (scen != MacEngine.ScenarioOnFoot) throw new Exception("Menu switch: did not switch to On Foot in a menu.");
+            Feed(0.1, 3); if (scen != MacEngine.ScenarioVehicles) throw new Exception("Menu switch: did not restore Vehicles after the menu.");
+            Feed(0.95, 3); scen = "Melee"; Feed(0.0, 3);
+            if (scen != "Melee") throw new Exception("Menu switch: overrode a scenario picked during the menu.");
+            var (v2, m2) = MenuSwitch.FromLogits(new float[] { 0, 0 });
+            var (v4, m4) = MenuSwitch.FromLogits(new float[] { 0, 0, 5, 0 });
+            if (m2 != 0 || Math.Abs(v2 - 0.5) > 1e-9 || m4 < 0.9 || Math.Abs(v4 - 0.5) > 1e-9) throw new Exception("Menu switch: logits mapping wrong.");
+            Console.WriteLine("Menu switch: menu -> On Foot -> back to Vehicles ✓");
+        }
 
         // 9. Screen capture APIs callable (CI runners have no Screen Recording permission, so a capture may fail)
         if (OperatingSystem.IsMacOS())

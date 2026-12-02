@@ -68,6 +68,7 @@
 - Switch scenarios live with **`F1`**–**`F4`** (remappable).
 - **Automatic On Foot / Vehicles detection (experimental):** a small neural network trained on thousands of real GTA 6 screenshots looks at the game picture about 5 times a second and switches by itself — 95% correct on gameplay it never saw during training.
   - Right after you press **`F`** (Enter / Exit Vehicle) it decides within about a second; otherwise it only switches when it is very sure, so cutscenes, menus and walking past parked cars don't flip it.
+  - **Menus use the On Foot controls:** pause menu, map, settings, phone and the Xbox guide switch to On Foot, and your previous controls come back when the menu closes (the weapon wheel keeps your current controls).
   - Your scenario hotkeys always work alongside it.
 - **Training sample recorder:** saves one screenshot a second into a folder named after the current scenario, to record more play and improve the model.
 - Optional **auto-switch to Aiming while holding right-click** (On Foot only).

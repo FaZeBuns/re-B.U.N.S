@@ -21,7 +21,7 @@ sealed class VehicleClassifier : IDisposable
     readonly Queue<double> _recent = new();
     public double Last { get; private set; } = -1;
     public double Average { get; private set; } = -1;
-    public string Seen => Average < 0 ? "" : $"vehicle {Average:P0}";
+    public string Seen => _menu.InMenu ? "menu" : Average < 0 ? "" : $"vehicle {Average:P0}";
 
     VehicleClassifier(Cv.Dnn.Net net) { _net = net; }
 
@@ -41,8 +41,11 @@ sealed class VehicleClassifier : IDisposable
         catch (Exception ex) { PromptLog.Write("Vehicle detector failed to load", ex); return null; }
     }
 
-    /// <summary>Probability (0..1) that this full BGRA game frame is in a vehicle.</summary>
-    public double Classify(Cv.Mat bgraFull)
+    /// <summary>
+    /// Vehicle = probability (0..1) of vehicle vs on foot; Menu = probability the frame is a menu (pause, map, settings,
+    /// phone, Xbox guide). The model's classes are 0 on foot, 1 vehicle, 2 menu, 3 weapon wheel (older 2-class models: no menu).
+    /// </summary>
+    public (double Vehicle, double Menu) Classify(Cv.Mat bgraFull)
     {
         Cv.Cv2.Resize(bgraFull, _small, new Cv.Size(InW, InH), 0, 0, Cv.InterpolationFlags.Area);
         Cv.Cv2.CvtColor(_small, _bgr, Cv.ColorConversionCodes.BGRA2BGR);
@@ -50,8 +53,9 @@ sealed class VehicleClassifier : IDisposable
         using var blob = Cv.Dnn.CvDnn.BlobFromImage(_bgr, 1.0 / 255, new Cv.Size(InW, InH), new Cv.Scalar(0, 0, 0), swapRB: false, crop: false);
         _net.SetInput(blob, "x");
         using var logits = _net.Forward("logits");
-        float a = logits.At<float>(0, 0), b = logits.At<float>(0, 1);
-        return 1.0 / (1.0 + Math.Exp(a - b));
+        var l = new float[logits.Cols];
+        for (int i = 0; i < l.Length; i++) l[i] = logits.At<float>(0, i);
+        return MenuSwitch.FromLogits(l);
     }
 
     // After F (Enter / Exit Vehicle) the answer is about to change, so a few checks taken after the press are enough
@@ -60,10 +64,17 @@ sealed class VehicleClassifier : IDisposable
     readonly Queue<double> _afterPress = new();
     long _seenPress; bool _armedDone;
 
+    readonly MenuSwitch _menu = new();
+    public double LastMenu { get; private set; }
+
     /// <summary>Classifies, averages recent checks and switches the scenario when it's clear.</summary>
     public void Update(Cv.Mat bgraFull, Engine engine)
     {
-        Last = Classify(bgraFull);
+        double menu;
+        (Last, menu) = Classify(bgraFull);
+        LastMenu = menu;
+        // Menus use the On Foot controls; the previous controls come back when the menu closes.
+        if (_menu.Step(menu, engine.CurrentScenario, engine.SetScenario, msg => PromptLog.Write("Vehicle detector: " + msg))) return;
         _recent.Enqueue(Last);
         while (_recent.Count > Window) _recent.Dequeue();
         double sum = 0; foreach (var p in _recent) sum += p;
@@ -105,7 +116,7 @@ sealed class VehicleClassifier : IDisposable
         return false;
     }
 
-    public void Reset() { _recent.Clear(); _afterPress.Clear(); _armedDone = false; Average = -1; Last = -1; }
+    public void Reset() { _recent.Clear(); _afterPress.Clear(); _armedDone = false; Average = -1; Last = -1; _menu.Reset(); }
 
     public void Dispose() { _net.Dispose(); _small.Dispose(); _bgr.Dispose(); }
 }
