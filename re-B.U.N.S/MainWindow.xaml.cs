@@ -1181,6 +1181,7 @@ public partial class MainWindow : Window
         foreach (var sc in AllScenarioOptions) KbScenarioCombo.Items.Add(sc == "All" ? "All Scenarios" : sc);
         KbScenarioCombo.SelectedItem = _kbScenario;
         UpdateKbScenarioHint();
+        SetKbView(false);
     }
 
     void KbScenarioCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1196,8 +1197,29 @@ public partial class MainWindow : Window
     {
         if (KbScenarioHint == null) return;
         KbScenarioHint.Text = IsGlobalScenario(_kbScenario)
-            ? "Bindings used in every scenario (unless a scenario binds the same key)."
-            : $"Dim keys use their All Scenarios binding; a key bound here replaces it while in {_kbScenario}.";
+            ? "Used in every scenario unless that scenario binds the same key."
+            : "Bright = bound here · dim = uses its All Scenarios bind.";
+    }
+
+    // KEYBINDS tab: Keyboard view (scenario picker + inspector + hotkeys) or Table view (every binding)
+    void KbView_Click(object sender, RoutedEventArgs e) => SetKbView((sender as Button)?.Tag as string == "table");
+
+    void SetKbView(bool table)
+    {
+        KbKeyboardView.Visibility = table ? Visibility.Collapsed : Visibility.Visible;
+        KbTableView.Visibility = table ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var el in new FrameworkElement[] { KbScenarioCombo, KbScenarioHint }) el.Visibility = table ? Visibility.Collapsed : Visibility.Visible;
+        var on = (Brush)FindResource("Accent");
+        KbViewKeyboardBtn.BorderBrush = table ? null : on;
+        KbViewTableBtn.BorderBrush = table ? on : null;
+        KbViewKeyboardBtn.BorderThickness = KbViewTableBtn.BorderThickness = new Thickness(table ? 0 : 2);
+        KbViewTableBtn.BorderThickness = new Thickness(table ? 2 : 0);
+        if (table && ScenarioFilterCombo != null)
+        {
+            // open the table on the scenario picked in the keyboard view
+            string want = IsGlobalScenario(_kbScenario) ? "All" : _kbScenario;
+            if (ScenarioFilterCombo.Items.Contains(want)) ScenarioFilterCombo.SelectedItem = want;
+        }
     }
 
     void RefreshKeyboardCaps()
@@ -1530,7 +1552,7 @@ public partial class MainWindow : Window
         if (ScenarioFilterCombo != null)
         {
             ScenarioFilterCombo.Items.Clear();
-            ScenarioFilterCombo.Items.Add("All Scenarios");
+            ScenarioFilterCombo.Items.Add("Every binding");
             foreach (var sc in AllScenarioOptions) ScenarioFilterCombo.Items.Add(sc);
             ScenarioFilterCombo.SelectedIndex = 0;
         }
@@ -1582,10 +1604,12 @@ public partial class MainWindow : Window
     {
         if (_cur == null) return;
         string q = FilterBox?.Text.Trim() ?? "";
-        string scFilter = ScenarioFilterCombo?.SelectedItem as string ?? "All Scenarios";
+        string scFilter = ScenarioFilterCombo?.SelectedItem as string ?? "Every binding";
 
         IEnumerable<Binding> list = _cur.Bindings;
-        if (scFilter != "All Scenarios" && scFilter != "All")
+        if (scFilter == "All")
+            list = list.Where(b => IsGlobalScenario(b.Scenario));
+        else if (scFilter != "Every binding")
         {
             list = list.Where(b =>
                 string.IsNullOrEmpty(b.Scenario) ||
@@ -1628,7 +1652,7 @@ public partial class MainWindow : Window
         if (_cur == null) return;
         FilterBox.Text = "";
         string sc = ScenarioFilterCombo?.SelectedItem as string ?? _activeScenarioName;
-        if (sc == "All Scenarios") sc = _activeScenarioName;
+        if (sc == "Every binding") sc = _activeScenarioName;
         var b = new Binding { Input = "", Target = PadTarget.A, Scenario = sc };
         _cur.Bindings.Add(b);
         ApplyBindingsFilter();
@@ -1649,7 +1673,7 @@ public partial class MainWindow : Window
     ComboBox _unlockCombo;
     string _hkMsg = "";
 
-    static string[] UnlockItems() => new[] { $"Toggle Mode — Tap {LockKeysText()} to Lock / Unlock", $"Hold Mode — Hold {LockKeysText()} to temporarily Unlock" };
+    static string[] UnlockItems() => new[] { $"Tap {LockKeysText()} to lock / unlock", $"Hold {LockKeysText()} to unlock while held" };
 
     void HkApply()
     {
@@ -1672,7 +1696,7 @@ public partial class MainWindow : Window
         if (HotkeysPanel == null) return;
         var s = AppSettings.Instance;
         var root = new StackPanel();
-        root.Children.Add(new TextBlock { Text = "HOTKEYS", Foreground = (Brush)FindResource("Accent"), FontWeight = FontWeights.Bold, FontSize = 11, Margin = new Thickness(0, 0, 0, 4) });
+        root.Children.Add(new TextBlock { Text = "HOTKEYS  (work in every scenario)", Foreground = (Brush)FindResource("Accent"), FontWeight = FontWeights.Bold, FontSize = 11, Margin = new Thickness(0, 0, 0, 4) });
 
         var wrap = new WrapPanel();
         root.Children.Add(wrap);
@@ -1809,28 +1833,33 @@ public partial class MainWindow : Window
             return b;
         }
 
-        // Mouse → Analog Look Stick Card
-        Card(sp, "MOUSE → ANALOG LOOK STICK SETTINGS", out var c2);
-        c2.Children.Add(new TextBlock { Text = "Mouse Movement Drives Stick (Right Stick for Default/Classic, Left Stick for Left-Handed)", FontSize = 12, Foreground = (Brush)FindResource("Dim") });
+        TextBlock Label(string text, double top = 0) => new()
+        {
+            Text = text, FontSize = 12, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 4)
+        };
+
+        // Mouse aiming (this profile)
+        Card(sp, "MOUSE AIMING", out var c2);
+        c2.Children.Add(Label("Stick the mouse moves (Right for most layouts, Left for Left-Handed)"));
         var st = new ComboBox
         {
             ItemsSource = Enum.GetValues<MouseStick>(), SelectedItem = p.Mouse.Stick,
-            Width = 180, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 8)
+            Width = 180, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8)
         };
         st.SelectionChanged += (_, _) => { p.Mouse.Stick = (MouseStick)st.SelectedItem; Changed(); };
         c2.Children.Add(st);
 
-        AddSlider(c2, "Horizontal Look Sensitivity (X)", 1, 60, p.Mouse.SensitivityX, v => p.Mouse.SensitivityX = v);
-        AddSlider(c2, "Vertical Look Sensitivity (Y)", 1, 60, p.Mouse.SensitivityY, v => p.Mouse.SensitivityY = v);
-        AddSlider(c2, "Anti-Deadzone % (overcomes GTA 6's stick deadzone — if tiny corrections overshoot, lower it until small moves just still register)", 0, 60, p.Mouse.AntiDeadzone, v => p.Mouse.AntiDeadzone = v);
-        AddSlider(c2, "Aim Response Curve (1.0 = Linear, <1 = Faster Start, >1 = Precision Aim)", 0.3, 3.0, p.Mouse.Curve, v => p.Mouse.Curve = v);
-        AddSlider(c2, "Mouse Smoothing Window (ms) — lower = snappier, higher = smoother (the camera stops this long after the mouse)", 0, 60, p.Mouse.SmoothingMs, v => p.Mouse.SmoothingMs = v);
-        AddSlider(c2, "Flick Carry (ms) — fast flicks past full stick still turn all the way (0 = off)", 0, 500, p.Mouse.FlickCarryMs, v => p.Mouse.FlickCarryMs = v);
-        AddCheck(c2, "Invert Vertical Look (Y-Axis)", p.Mouse.InvertY, v => p.Mouse.InvertY = v);
+        AddSlider(c2, "Horizontal sensitivity", 1, 60, p.Mouse.SensitivityX, v => p.Mouse.SensitivityX = v);
+        AddSlider(c2, "Vertical sensitivity", 1, 60, p.Mouse.SensitivityY, v => p.Mouse.SensitivityY = v);
+        AddSlider(c2, "Anti-deadzone % — skips the game's stick deadzone (0 if GTA's deadzone is 0; lower it if small moves overshoot)", 0, 60, p.Mouse.AntiDeadzone, v => p.Mouse.AntiDeadzone = v);
+        AddSlider(c2, "Response curve — 1 = linear, below 1 = faster start, above 1 = finer small moves", 0.3, 3.0, p.Mouse.Curve, v => p.Mouse.Curve = v);
+        AddSlider(c2, "Smoothing (ms) — lower = snappier, higher = smoother", 0, 60, p.Mouse.SmoothingMs, v => p.Mouse.SmoothingMs = v);
+        AddSlider(c2, "Flick carry (ms) — fast flicks keep turning until the camera catches up (0 = off)", 0, 500, p.Mouse.FlickCarryMs, v => p.Mouse.FlickCarryMs = v);
+        AddCheck(c2, "Invert vertical look", p.Mouse.InvertY, v => p.Mouse.InvertY = v);
 
-        // Lock & Process Rules Card
-        Card(sp, "LOCK & TARGET GAME PROCESSES", out var c1);
-        c1.Children.Add(new TextBlock { Text = "Lock / Unlock Behavior", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 0, 0, 4) });
+        // Lock & game focus
+        Card(sp, "LOCK & GAME FOCUS", out var c1);
+        c1.Children.Add(Label("Lock key"));
         var um = new ComboBox
         {
             ItemsSource = UnlockItems(),
@@ -1840,15 +1869,11 @@ public partial class MainWindow : Window
         _unlockCombo = um;
         c1.Children.Add(um);
 
-        AddCheck(c1, "Block unmapped keyboard keys from reaching the game while locked", p.BlockUnmappedKeys, v => p.BlockUnmappedKeys = v);
-        AddCheck(c1, "Auto-pause remapping when none of the target processes below is focused", p.OnlyWhenProcessFocused, v => p.OnlyWhenProcessFocused = v);
+        AddCheck(c1, "Keep unbound keys from reaching the game while locked", p.BlockUnmappedKeys, v => p.BlockUnmappedKeys = v);
+        AddCheck(c1, "Pause remapping when none of the game apps below is in front", p.OnlyWhenProcessFocused, v => p.OnlyWhenProcessFocused = v);
 
         // Monitor Lock Selector (multi-monitor & DPI-aware physical pixel centering)
-        c1.Children.Add(new TextBlock
-        {
-            Text = "Mouse Lock Monitor (which display the hidden cursor locks onto)",
-            FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 10, 0, 4)
-        });
+        c1.Children.Add(Label("Monitor the hidden cursor locks to", 10));
         var monCombo = new ComboBox { Width = 380, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8) };
         var monItems = new List<string> { "Auto — Active Monitor (wherever your game / cursor is)" };
         try
@@ -1871,18 +1896,6 @@ public partial class MainWindow : Window
             AppSettings.Instance.Save();
         };
         c1.Children.Add(monCombo);
-
-        // Scenario Auto-Switching Options
-        c1.Children.Add(new TextBlock
-        {
-            Text = "Scenario Auto-Switching",
-            FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 6, 0, 4)
-        });
-        AddCheck(c1, "Auto-switch to Aiming scenario while holding Right-Click (On Foot only)", AppSettings.Instance.AutoSwitchAimOnRightClick, v =>
-        {
-            AppSettings.Instance.AutoSwitchAimOnRightClick = v;
-            AppSettings.Instance.Save();
-        });
 
         var procHdr = new DockPanel { Margin = new Thickness(0, 8, 0, 4) };
         var runningCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Right };
@@ -1933,7 +1946,7 @@ public partial class MainWindow : Window
         procHdr.Children.Add(runningCombo);
         procHdr.Children.Add(new TextBlock
         {
-            Text = "Target Game Processes (one .exe per line)",
+            Text = "Game apps (one .exe per line)",
             FontSize = 12, Foreground = (Brush)FindResource("Dim"), VerticalAlignment = VerticalAlignment.Center
         });
         c1.Children.Add(procHdr);
@@ -1959,59 +1972,44 @@ public partial class MainWindow : Window
         };
         c1.Children.Add(procs);
 
-        // Button prompt overlay (draws the mapped key over the game's on-screen button prompts)
-        OverlayPanel.Children.Clear();
-        Card(OverlayPanel, "BUTTON PROMPT OVERLAY & VEHICLE DETECTOR", out var c4);
-        BuildOverlayCard(c4, AddCheck, AddSlider);
+        // Game window, automatic scenario switching, button prompt overlay
+        BuildPictureCards(title => { Card(sp, title, out var body); return body; }, AddCheck, AddSlider);
 
-        // Updates & Driver Card in Tab 5
-        Card(UpdatesPanel, "GITHUB AUTO-UPDATER & VIGEMBUS DRIVER", out var c3);
+        // Updates & driver (PROFILES & UPDATES tab)
+        Card(UpdatesPanel, "UPDATES & DRIVER", out var c3);
         c3.Children.Add(new TextBlock
         {
-            Text = $"Installed Version: {Updater.CurrentVersionString}   ·   ViGEmBus Driver: {(DriverHelper.IsViGEmInstalled() ? "Installed ✓" : "Not Installed")}",
+            Text = $"Version {Updater.CurrentVersionString}   ·   ViGEmBus driver: {(DriverHelper.IsViGEmInstalled() ? "installed ✓" : "not installed")}",
             Foreground = Brushes.White,
             FontWeight = FontWeights.Bold,
             Margin = new Thickness(0, 0, 0, 10)
         });
-        AddCheck(c3, "Automatically check GitHub for new updates every time re-B.U.N.S opens", AppSettings.Instance.AutoCheckUpdates, v =>
+        AddCheck(c3, "Check for updates when re-B.U.N.S opens", AppSettings.Instance.AutoCheckUpdates, v =>
         {
             AppSettings.Instance.AutoCheckUpdates = v;
             AppSettings.Instance.Save();
         });
-        var showWizardBtn = new Button
-        {
-            Content = "🎮  Open 4-Preset Selector Wizard (1/4 ★ re-B.U.N.S · 2/4 Default · 3/4 Classic · 4/4 Left-Handed)",
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Padding = new Thickness(14, 7, 14, 7),
-            Margin = new Thickness(0, 6, 0, 6)
-        };
-        showWizardBtn.Click += (_, _) => ShowLayoutPickerDialog();
-        c3.Children.Add(showWizardBtn);
-        c3.Children.Add(new TextBlock { Text = "GitHub Repository (owner/repo)", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 8, 0, 2) });
-        var repoBox = new TextBox { Text = AppSettings.Instance.GitHubRepo, Width = 340, HorizontalAlignment = HorizontalAlignment.Left };
-        repoBox.LostFocus += (_, _) => { AppSettings.Instance.GitHubRepo = repoBox.Text.Trim(); AppSettings.Instance.Save(); };
-        c3.Children.Add(repoBox);
-
-        c3.Children.Add(new TextBlock
-        {
-            Text = "Optional GitHub Token (only needed on other PCs while repository is Private; uses gh/git auth automatically on this PC)",
-            FontSize = 11.5,
-            Foreground = (Brush)FindResource("Dim"),
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 8, 0, 2)
-        });
-        var tokBox = new TextBox { Text = AppSettings.Instance.GitHubToken, Width = 440, HorizontalAlignment = HorizontalAlignment.Left };
-        tokBox.LostFocus += (_, _) => { AppSettings.Instance.GitHubToken = tokBox.Text.Trim(); AppSettings.Instance.Save(); };
-        c3.Children.Add(tokBox);
 
         var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
-        var chkNow = new Button { Content = "⟳  Check for GitHub Updates Now", FontWeight = FontWeights.Bold };
+        var chkNow = new Button { Content = "⟳  Check for updates now", FontWeight = FontWeights.Bold };
         chkNow.Click += async (_, _) => await CheckForUpdatesAsync(silentIfUpToDate: false);
-        var drvNow = new Button { Content = "🎮  Verify / Reinstall ViGEmBus Driver" };
+        var drvNow = new Button { Content = "🎮  Repair / reinstall ViGEmBus driver" };
         drvNow.Click += DriverBtn_Click;
         btnRow.Children.Add(chkNow);
         btnRow.Children.Add(drvNow);
         c3.Children.Add(btnRow);
+
+        // Where updates come from: rarely changed, so folded away
+        var adv = new StackPanel();
+        adv.Children.Add(Label("GitHub repository (owner/repo)", 6));
+        var repoBox = new TextBox { Text = AppSettings.Instance.GitHubRepo, Width = 340, HorizontalAlignment = HorizontalAlignment.Left };
+        repoBox.LostFocus += (_, _) => { AppSettings.Instance.GitHubRepo = repoBox.Text.Trim(); AppSettings.Instance.Save(); };
+        adv.Children.Add(repoBox);
+        adv.Children.Add(Label("GitHub token (only for a private repository)", 8));
+        var tokBox = new TextBox { Text = AppSettings.Instance.GitHubToken, Width = 440, HorizontalAlignment = HorizontalAlignment.Left };
+        tokBox.LostFocus += (_, _) => { AppSettings.Instance.GitHubToken = tokBox.Text.Trim(); AppSettings.Instance.Save(); };
+        adv.Children.Add(tokBox);
+        c3.Children.Add(new Expander { Header = "Advanced: update source", Content = adv, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 12, 0, 0) });
 
         static void AddCheck(StackPanel parent, string t, bool v, Action<bool> set)
         {

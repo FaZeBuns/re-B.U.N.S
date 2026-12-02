@@ -60,19 +60,21 @@ public partial class MainWindow
     }
 
 
-    void BuildOverlayCard(StackPanel c, Action<StackPanel, string, bool, Action<bool>> addCheck,
+    TextBlock Hint(string text, double bottom = 8) => new()
+    {
+        Text = text, FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap,
+        Margin = new Thickness(0, 2, 0, bottom)
+    };
+
+    /// <summary>The SETTINGS cards for the game picture: GAME WINDOW, AUTOMATIC SCENARIO SWITCHING, BUTTON PROMPT OVERLAY.</summary>
+    void BuildPictureCards(Func<string, StackPanel> card, Action<StackPanel, string, bool, Action<bool>> addCheck,
         Action<StackPanel, string, double, double, double, Action<double>> addSlider)
     {
         var s = AppSettings.Instance;
-        addCheck(c, "Enable button prompt overlay", s.OverlayEnabled, v => { s.OverlayEnabled = v; s.Save(); });
-        c.Children.Add(new TextBlock
-        {
-            Text = "Draws your mapped key on top of the game's on-screen button prompts (A / RB / LT …) while the pad is locked.",
-            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 6)
-        });
 
-        // Target
-        c.Children.Add(new TextBlock { Text = "Game window (where the stream plays):", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 4, 0, 4) });
+        // ---- Game window (used by the vehicle detector, the sample recorder and the overlay) ----
+        var c = card("GAME WINDOW");
+        c.Children.Add(Hint("The window the game plays in. The vehicle detector and the button prompt overlay read this window.", 6));
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
         var combo = new ComboBox { Width = 420 };
         var refresh = new Button { Content = "↻", Padding = new Thickness(9, 2, 9, 2), Margin = new Thickness(6, 0, 0, 0), ToolTip = "Refresh the list of open windows" };
@@ -110,44 +112,28 @@ public partial class MainWindow
         row.Children.Add(combo);
         row.Children.Add(refresh);
         c.Children.Add(row);
-        c.Children.Add(new TextBlock
-        {
-            Text = "Playing in a browser (play.xbox.com)? Pick that browser window. The overlay then reads only that window, so other windows on top don't matter, and Discord / OBS screen shares show the labels (share your Screen, not the browser window).",
-            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6)
-        });
+        c.Children.Add(Hint("Playing on play.xbox.com? Pick that browser window. Windows on top of it then don't matter, and Discord / OBS screen shares show the labels (share your screen, not the browser window)."));
         var borderBtn = new Button
         {
             Content = "Hide the yellow border around the game window…", HorizontalAlignment = HorizontalAlignment.Left,
             Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 0, 2),
-            ToolTip = "Opens Windows Settings > Privacy & security > Screenshot borders. Turn on letting desktop apps hide the border; the overlay picks it up within a few seconds."
+            ToolTip = "Opens Windows Settings > Privacy & security > Screenshot borders. Allow desktop apps to hide the border; it disappears within a few seconds."
         };
         borderBtn.Click += (_, _) => WindowCapture.OpenBorderSettings();
         c.Children.Add(borderBtn);
-        c.Children.Add(new TextBlock
-        {
-            Text = "Windows draws that border while an app reads a window. It can only be hidden after you allow it in Windows Settings (Screenshot borders).",
-            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8)
-        });
+        c.Children.Add(Hint("Windows draws it while an app reads a window; allow hiding it once in Windows Settings."));
+        _ovStatus = new TextBlock { FontSize = 12, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0) };
+        c.Children.Add(_ovStatus);
 
-        addCheck(c, "Auto-switch On Foot ↔ Vehicles (vehicle detector, EXPERIMENTAL)", s.AutoScenarioFromPicture, v => { s.AutoScenarioFromPicture = v; s.Save(); });
-        c.Children.Add(new TextBlock
-        {
-            Text = "A small image model trained on recorded gameplay looks at the game about 5 times a second and switches only when it has been sure for about a second. Still learning: it needs more recorded driving (record samples with this off), and the status line shows how sure it is. Aiming / Melee are left alone; F1-F4 still work.",
-            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 8)
-        });
-
-        // Training samples for the future On Foot / Vehicle image classifier
-        addCheck(c, "Record scenario samples (for the vehicle detector)", s.RecordScenarioSamples, v => { s.RecordScenarioSamples = v; s.Save(); });
-        c.Children.Add(new TextBlock
-        {
-            Text = "While the pad is locked, saves a small screenshot about once a second into a folder named after the current scenario. Keep the scenario right with F1-F4 as you play; the vehicle detector keeps switching if it's on, so fix any wrong switch straight away. Frames from the first 2 s after a scenario change, the first 3 s after pressing F (getting in / out), and frames that barely changed are skipped. Even with the prompt overlay off, the stream must be the game window above.",
-            FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 4)
-        });
-        var samplesBtn = new Button
-        {
-            Content = "Open samples folder", HorizontalAlignment = HorizontalAlignment.Left,
-            Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 0, 8)
-        };
+        // ---- Automatic scenario switching ----
+        c = card("AUTOMATIC SCENARIO SWITCHING");
+        addCheck(c, "Switch On Foot ↔ Vehicles from the game picture", s.AutoScenarioFromPicture, v => { s.AutoScenarioFromPicture = v; s.Save(); });
+        c.Children.Add(Hint("Checks the game about 5 times a second. Right after F (enter / exit) it switches within a second; otherwise only when it is sure. Menus (pause, map, settings) use On Foot controls and switch back when they close. F1–F4 always work."));
+        addCheck(c, "Switch to Aiming while holding right-click (On Foot only)", s.AutoSwitchAimOnRightClick, v => { s.AutoSwitchAimOnRightClick = v; s.Save(); });
+        c.Children.Add(new Border { Height = 8 });
+        addCheck(c, "Record training samples", s.RecordScenarioSamples, v => { s.RecordScenarioSamples = v; s.Save(); });
+        c.Children.Add(Hint("Saves a small screenshot about once a second into a folder named after the current scenario, to improve the detector. Fix a wrong scenario with F1–F4 as you play.", 4));
+        var samplesBtn = new Button { Content = "Open samples folder", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 3, 10, 3) };
         samplesBtn.Click += (_, _) =>
         {
             try { System.IO.Directory.CreateDirectory(SampleRecorder.Folder); System.Diagnostics.Process.Start("explorer.exe", SampleRecorder.Folder); } catch { }
@@ -156,15 +142,17 @@ public partial class MainWindow
         samplesBtn.ToolTipOpening += (_, _) => samplesBtn.ToolTip = "Saved so far: " + SampleRecorder.Summary();
         c.Children.Add(samplesBtn);
 
-        addSlider(c, "Match sensitivity (higher = stricter)", 0.55, 0.95, Math.Clamp(s.OverlayMatchScore, 0.55, 0.95), v =>
+        // ---- Button prompt overlay ----
+        c = card("BUTTON PROMPT OVERLAY");
+        addCheck(c, "Show my keys on the game's button prompts", s.OverlayEnabled, v => { s.OverlayEnabled = v; s.Save(); });
+        c.Children.Add(Hint("Draws your key on top of the controller prompts (A, RB, LT …) while the pad is locked. Uses the Xbox or PlayStation icons to match your controller."));
+        addSlider(c, "Match strictness (higher = fewer wrong labels, lower = finds more prompts)", 0.55, 0.95, Math.Clamp(s.OverlayMatchScore, 0.55, 0.95), v =>
         {
             s.OverlayMatchScore = v;
             _ovSaveTimer?.Stop();
             _ovSaveTimer?.Start(); // debounce disk writes while dragging
         });
 
-        _ovStatus = new TextBlock { FontSize = 12, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
-        c.Children.Add(_ovStatus);
         UpdateOverlayStatus();
     }
 
@@ -190,7 +178,7 @@ public partial class MainWindow
             string text = _ovDetector.StatusText();
             string hud = _ovDetector.HudStatus;
             if (hud != "") text += $"\nAuto scenario: {hud} · now: {_engine.CurrentScenario}";
-            if (_ovDetector.WindowCaptureHasBorder) text += "\nYellow border shown: allow hiding it with the button above (Windows Settings).";
+            if (_ovDetector.WindowCaptureHasBorder) text += "\nYellow border shown: use the button above to hide it.";
             if (Environment.TickCount64 < _ovNoteUntil && _ovNote != "") text = _ovNote + "\n" + text;
             _ovStatus.Text = text + "\nMemory: " + mb.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " MB";
         }

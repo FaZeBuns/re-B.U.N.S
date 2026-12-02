@@ -88,7 +88,13 @@ Your mouse drives the look stick so it feels as close to real mouse aim as a con
 ### 🏷️ Button Prompt Overlay
 - Shows **your keyboard / mouse key** right on top of GTA 6's on-screen controller prompts (`A`, `✕`, `LB`, D-pad, `L3/R3`, stick prompts…), drawn as key / mouse icons that follow the prompts as they move.
 - Built-in icons for **Xbox and PlayStation 5** prompts (`A/B/X/Y` and `✕/○/□/△`, bumpers, triggers, sticks, D-pad, View/Menu and Options).
-- Reads the game window directly and works on bright surfaces (ATM screens, shop menus) and 1080p streams; visible in **Discord / OBS** screen shares. Settings live on their own **OVERLAY** tab.
+- Reads the game window directly and works on bright surfaces (ATM screens, shop menus) and 1080p streams; visible in **Discord / OBS** screen shares.
+
+### 🗂️ App Layout
+- **CONTROL SCHEME** — pick a GTA 6 preset and Xbox / PlayStation, and bind keys per controller button.
+- **KEYBINDS** — a clickable keyboard & mouse with a **Binds for** scenario picker (e.g. your driving keys), the hotkeys, and a **Table** view of every binding.
+- **SETTINGS** — mouse aiming, lock & game focus, the game window, automatic scenario switching and the button prompt overlay, with a live controller view.
+- **PROFILES & UPDATES** — profiles, updates and the ViGEmBus driver.
 
 ### ⚙️ App
 - Remappable hotkeys: scenarios (`F1`–`F4`), lock (`` ` `` / Windows key), emergency stop (`Ctrl + Alt + Backspace`), stick hold and weapon wheel slots.
