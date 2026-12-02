@@ -1972,12 +1972,100 @@ public partial class MainWindow : Window
 
     void Import_Click(object s, RoutedEventArgs e)
     {
-        string initDir = @"C:\Users\Public\Documents\reWASD\Profiles";
-        if (!Directory.Exists(initDir)) initDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        var dlg = new OpenFileDialog { Filter = "reWASD config (*.rewasd)|*.rewasd", InitialDirectory = initDir };
+        var dlg = new OpenFileDialog
+        {
+            Filter = "Profiles (*.rebuns;*.json;*.rewasd)|*.rebuns;*.json;*.rewasd|re-B.U.N.S profile (*.rebuns)|*.rebuns|reWASD config (*.rewasd)|*.rewasd",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        };
         if (dlg.ShowDialog() != true) return;
-        try { AddProfile(RewasdImporter.Import(dlg.FileName)); }
-        catch (Exception ex) { MessageBox.Show("Import failed: " + ex.Message); }
+        try
+        {
+            if (System.IO.Path.GetExtension(dlg.FileName).Equals(".rewasd", StringComparison.OrdinalIgnoreCase))
+                AddProfile(RewasdImporter.Import(dlg.FileName));
+            else
+                AddSharedProfile(Profile.FromShared(File.ReadAllText(dlg.FileName)));
+        }
+        catch (Exception ex) { MessageBox.Show("Import failed: " + ex.Message, "re-B.U.N.S", MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+
+    // drop a .rebuns / .json profile or a .rewasd config anywhere on the window to add it
+    static readonly string[] DropExts = { ".rebuns", ".json", ".rewasd" };
+
+    static string[] DroppedProfiles(DragEventArgs e) =>
+        e.Data.GetData(DataFormats.FileDrop) is string[] files
+            ? files.Where(f => DropExts.Contains(System.IO.Path.GetExtension(f).ToLowerInvariant())).ToArray()
+            : Array.Empty<string>();
+
+    void Window_DragOver(object s, DragEventArgs e)
+    {
+        e.Effects = DroppedProfiles(e).Length > 0 ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    void Window_Drop(object s, DragEventArgs e)
+    {
+        foreach (var f in DroppedProfiles(e))
+        {
+            try
+            {
+                if (System.IO.Path.GetExtension(f).Equals(".rewasd", StringComparison.OrdinalIgnoreCase)) AddProfile(RewasdImporter.Import(f));
+                else AddSharedProfile(Profile.FromShared(File.ReadAllText(f)));
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Couldn't add {System.IO.Path.GetFileName(f)}: {ex.Message}", "re-B.U.N.S", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+    }
+
+    void AddSharedProfile(Profile p)
+    {
+        AddProfile(p);
+        MessageBox.Show($"Added profile '{p.Name}' ({p.Bindings.Count} binds). It's selected now.", "Profile Imported",
+            MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    void CopyShareCode_Click(object s, RoutedEventArgs e)
+    {
+        if (_cur == null) return;
+        SyncProfile();
+        try
+        {
+            var code = _cur.ToShareCode();
+            Clipboard.SetText(code);
+            MessageBox.Show($"Share code for '{_cur.Name}' copied ({code.Length} characters).\n\nPaste it in Discord or a message. Others add it with SHARE PROFILES → Paste Code.",
+                "Share Code Copied", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex) { MessageBox.Show("Couldn't copy the share code: " + ex.Message); }
+    }
+
+    void PasteShareCode_Click(object s, RoutedEventArgs e)
+    {
+        string text = "";
+        try { text = Clipboard.ContainsText() ? Clipboard.GetText() : ""; } catch { }
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            MessageBox.Show($"Copy a share code first (it starts with {Profile.SharePrefix}), then press Paste Code.", "re-B.U.N.S",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        try { AddSharedProfile(Profile.FromShared(text)); }
+        catch (Exception ex) { MessageBox.Show(ex.Message, "Couldn't Add Profile", MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+
+    void ExportProfile_Click(object s, RoutedEventArgs e)
+    {
+        if (_cur == null) return;
+        SyncProfile();
+        var dlg = new SaveFileDialog
+        {
+            Filter = "re-B.U.N.S profile (*.rebuns)|*.rebuns",
+            FileName = string.Join("_", _cur.Name.Split(System.IO.Path.GetInvalidFileNameChars())) + ".rebuns",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        };
+        if (dlg.ShowDialog() != true) return;
+        try { File.WriteAllText(dlg.FileName, _cur.ToShareFile()); }
+        catch (Exception ex) { MessageBox.Show("Export failed: " + ex.Message); }
     }
 
     void Folder_Click(object s, RoutedEventArgs e) => Process.Start("explorer.exe", Profile.Folder);

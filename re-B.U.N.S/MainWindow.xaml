@@ -7,7 +7,8 @@
         Background="{StaticResource GtaBg}"
         Foreground="{StaticResource Fg}"
         TextElement.Foreground="{StaticResource Fg}"
-        WindowStartupLocation="CenterScreen">
+        WindowStartupLocation="CenterScreen"
+        AllowDrop="True" DragOver="Window_DragOver" Drop="Window_Drop">
     <Grid>
         <!-- Main Application Content -->
         <DockPanel x:Name="MainContentRoot">
@@ -263,7 +264,13 @@
                                             <Button Content="Clone" Click="Dup_Click"/>
                                             <Button Content="Delete" Click="Del_Click"/>
                                         </UniformGrid>
-                                        <Button Content="📥  IMPORT CONFIG FILE" Click="Import_Click"/>
+                                        <TextBlock Text="SHARE PROFILES" Foreground="{StaticResource Accent}" FontWeight="Bold" FontSize="11" Margin="0,8,0,2"/>
+                                        <UniformGrid Columns="2">
+                                            <Button Content="🔗  Copy Code" Click="CopyShareCode_Click" ToolTip="Copy this profile as a one-line code you can paste in Discord or a message"/>
+                                            <Button Content="📋  Paste Code" Click="PasteShareCode_Click" ToolTip="Add a profile from a share code on your clipboard"/>
+                                            <Button Content="💾  Export File" Click="ExportProfile_Click" ToolTip="Save this profile as a .rebuns file to send to someone"/>
+                                            <Button Content="📥  Import File" Click="Import_Click" ToolTip="Add a profile from a .rebuns file or a reWASD config"/>
+                                        </UniformGrid>
                                         <Button Content="📂  OPEN PROFILES FOLDER" Click="Folder_Click"/>
                                     </StackPanel>
                                     <ListBox x:Name="ProfileList" Background="#1E0E26" BorderBrush="#5A3366" BorderThickness="1" Foreground="{StaticResource Fg}"
