@@ -140,6 +140,12 @@ public sealed class Engine : IDisposable
     bool _aimSwitchedFromOnFoot;
     public string CurrentScenario { get; set; } = "On Foot";
 
+    /// <summary>
+    /// Set by the HUD check while a wanted level pauses minimap switching: F in the Vehicles scenario can only be
+    /// "exit vehicle" (safes are cracked on foot), so it switches to On Foot.
+    /// </summary>
+    public volatile bool WantedExitOnF;
+
     /// <summary>Switch scenario from outside the input hooks (e.g. HUD-based auto switching); thread-safe like the hotkeys.</summary>
     public void SetScenario(string scenario)
     {
@@ -495,6 +501,14 @@ public sealed class Engine : IDisposable
             if (code == _hkVehicles) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Land / Water Vehicles"; StateChanged?.Invoke(); return (IntPtr)1; }
             if (code == _hkMelee) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Melee"; StateChanged?.Invoke(); return (IntPtr)1; }
             if (code == _hkAiming) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Aiming"; StateChanged?.Invoke(); return (IntPtr)1; }
+
+            // Wanted level (HUD switching paused): F while in Vehicles = exit vehicle -> On Foot
+            if (code == 0x46 && !_down[code] && WantedExitOnF && !AppSettings.Instance.AutoSwitchVehicleOnF &&
+                CurrentScenario.Equals("Land / Water Vehicles", StringComparison.OrdinalIgnoreCase))
+            {
+                CurrentScenario = "On Foot";
+                StateChanged?.Invoke();
+            }
 
             // Optional: Auto-toggle On Foot <-> Vehicles when tapping F (Enter / Exit Vehicle)
             if (code == 0x46 && !_down[code] && AppSettings.Instance.AutoSwitchVehicleOnF)

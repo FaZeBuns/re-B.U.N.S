@@ -120,9 +120,11 @@ public sealed class HudScenario : IDisposable
             // Wanted: the minimap shows on foot too, so the rule is paused (the scenario stays; F1-F4 still work).
             // F can't be used as an enter/exit signal here: it also breaks into safes during robberies.
             _pending = null; _pendingCount = 0; _enforceNext = true;
-            Seen = "wanted level → auto-switch paused (F1-F4 still work)";
+            engine.WantedExitOnF = true; // F in Vehicles = exit vehicle -> On Foot
+            Seen = "wanted level → auto-switch paused; F in Vehicles = get out (F1-F4 still work)";
             return;
         }
+        engine.WantedExitOnF = false;
         // minimap arrow: centre (179, 64 px above the bottom) in 1080p; money icons: centre 47 px from the right, y 42 / 81
         double arrow = Score(gray, _arrowS, _arrowM, 179 * s - _arrowS.Width / 2.0, gray.Height - 64 * s - _arrowS.Height / 2.0, slack);
         double money = Score(gray, _moneyS, _moneyM, gray.Width - (47 + 14) * s, 26 * s, slack);

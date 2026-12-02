@@ -768,7 +768,7 @@ public sealed class PromptDetector : IDisposable
 
     void CheckHud()
     {
-        if (!HudWanted) { _hud?.Reset(); return; }
+        if (!HudWanted) { _hud?.Reset(); _engine.WantedExitOnF = false; return; }
         try
         {
             var star = HudScenario.StarArea(_gray.Width, _gray.Height);
