@@ -1,4 +1,4 @@
-<p align="center">
+﻿<p align="center">
   <img src="assets/Logo.png" alt="re-B.U.N.S Logo" width="210" />
 </p>
 
@@ -8,22 +8,22 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7.1-windows">
+  <a href="https://github.com/OGShotz/re-B.U.N.S/releases/latest">
     <img src="assets/download-windows.svg" alt="Download for Windows" width="410" />
   </a>
   &nbsp;&nbsp;
-  <a href="https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7.1-mac">
+  <a href="https://github.com/OGShotz/re-B.U.N.S/releases/tag/v1.7.2.0-mac">
     <img src="assets/download-mac-v2.svg" alt="Download for macOS" width="410" />
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7.1-windows">
+  <a href="https://github.com/OGShotz/re-B.U.N.S/releases/latest">
     <img src="https://img.shields.io/badge/Windows-re--BUNS.exe-00a2ed?logo=windows&style=for-the-badge" alt="Windows Download" />
   </a>
   &nbsp;
-  <a href="https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7.1-mac">
-    <img src="https://img.shields.io/badge/macOS-re--B.U.N.S--macOS.zip-3ddc97?logo=apple&style=for-the-badge" alt="macOS Download" />
+  <a href="https://github.com/OGShotz/re-B.U.N.S/releases/tag/v1.7.2.0-mac">
+    <img src="https://img.shields.io/badge/macOS-re--B.U.N.S--macOS.dmg-3ddc97?logo=apple&style=for-the-badge" alt="macOS Download" />
   </a>
   &nbsp;
   <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="MIT License" />
@@ -38,13 +38,13 @@
 ## 🚀 Downloads & Quick Start
 
 ### 🪟 Windows Setup (3 Steps)
-1. Download **[`re-BUNS.exe`](https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7.1-windows)** (via the Windows button above).
+1. Download **[`re-BUNS.exe`](https://github.com/OGShotz/re-B.U.N.S/releases/latest)** (via the Windows button above).
 2. Double-click **`re-BUNS.exe`** (single standalone file — if ViGEmBus driver is needed, it installs automatically with 1 click).
 3. Pick your language, choose your GTA 6 Control Scheme preset, toggle **Xbox** or **PlayStation** anytime, and click **`▶ START VIRTUAL PAD`**.
 
 ### 🍏 macOS Setup (3 Steps)
-1. Download **[`re-B.U.N.S-macOS.zip`](https://github.com/FaZeBuns/re-B.U.N.S/releases/tag/v1.6.7.1-mac)** (via the macOS button above).
-2. Extract the zip and drag **`re-B.U.N.S.app`** into your **`/Applications`** folder.
+1. Download **[`re-B.U.N.S-macOS.dmg`](https://github.com/OGShotz/re-B.U.N.S/releases/tag/v1.7.2.0-mac)** (via the macOS button above).
+2. Open the DMG (`-intel` for Intel Macs) and drag **`re-B.U.N.S.app`** into your **`/Applications`** folder.
 3. Open **System Settings → Privacy & Security → Accessibility** and enable **`re-B.U.N.S`**.
 4. Click **`▶ START VIRTUAL PAD`**, then launch your game or click **`🌐 Launch Cloud`**!
 
@@ -76,14 +76,58 @@
 
 ---
 
+## 🆕 New Since v1.6.7.1
+
+### 🚗 Automatic On Foot / Vehicles Detection (picture based, experimental)
+- A small neural network (MobileNetV3, trained on thousands of real GTA 6 gameplay screenshots) looks at the game picture about 5 times a second and switches between **On Foot** and **Land / Water Vehicles** by itself — no more pressing `F1` / `F2` every time you get in or out of a car.
+- **F-key trigger:** right after you press **`F`** (Enter / Exit Vehicle) it decides within about a second; the rest of the time it only switches on a long, near-certain run, so cutscenes, menus and walking past parked cars don't flip it.
+- 95% correct per screenshot on gameplay it never saw during training. Scenario hotkeys still work alongside it and always win.
+- **Training sample recorder:** saves one screenshot a second into a folder named after the current scenario (skipping scenario changes and getting in / out), so you can record more play and retrain the model on your own setup.
+
+### 🏷️ Button Prompt Overlay (Windows)
+- Shows **your keyboard / mouse key** right on top of GTA 6's on-screen controller prompts (`A`, `✕`, `LB`, D-pad, `L3/R3`, stick prompts…), drawn as real key / mouse icons.
+- Reads the game window directly (Windows Graphics Capture) and labels follow moving prompts smoothly; works on bright surfaces (ATM screens, shop menus) and 1080p streams.
+- **Teach hotkey (`F9`)** captures a new prompt icon the overlay doesn't know yet.
+- Visible in **Discord / OBS** screen shares while it reads the game window. All overlay settings live on their own **OVERLAY** tab.
+
+### 🔫 Weapon Wheel Slot Keys
+- Press **`1`–`8`** (remappable) to pick a Loadout wheel slot: re-B.U.N.S holds the wheel button and points the look stick at the slot (1 = top, then clockwise), then releases.
+- The stick only moves once the wheel is open, so the camera no longer jerks; the hold time is adjustable.
+
+### 🕹️ Stick Hold, Flicks & Aiming
+- **Stick hold (`Mouse 4`):** while held, the mouse moves the stick like your thumb and it stays put — for hotwiring (hold and move down) and the key cloner (hold and circle).
+- **Flick carry:** fast mouse flicks turn all the way instead of being cut short.
+- Optional **auto-switch to Aiming while holding right-click**.
+
+### ⚙️ Remappable Hotkeys & Cleanup
+- Scenario (`F1`–`F4`), lock (`` ` `` / Windows key), emergency stop (`Ctrl + Alt + Backspace`), teach and stick-hold keys are all remappable from the hotkeys panel.
+- Old, unreliable auto-switch methods (minimap / wanted-level reading, F toggle) and unused settings were removed — only the picture detector and your hotkeys switch scenarios now.
+
+### 🍏 macOS (experimental, untested on a real Mac)
+The macOS app gets the features it can support, under the **🧪 Experimental** button: scenario hotkeys (`F1`–`F4`, hold `fn`), the picture-based On Foot / Vehicles detector with the F-key trigger (needs **Screen Recording** permission), the training sample recorder, and the weapon wheel slot keys. The button prompt overlay is Windows-only for now.
+
+| Feature | Windows | macOS |
+| :--- | :---: | :---: |
+| Scenario hotkeys `F1`–`F4` | ✅ | 🧪 |
+| Picture-based On Foot / Vehicles detector + F-key trigger | ✅ | 🧪 |
+| Training sample recorder | ✅ | 🧪 |
+| Weapon wheel slot keys | ✅ | 🧪 |
+| Button prompt overlay | ✅ | — |
+| Stick hold / flick carry / auto Aiming | ✅ | — |
+
+---
+
 ## ⌨️ Global Hotkeys
 
 | Platform | Hotkey | Action |
 | :--- | :--- | :--- |
 | **Windows** | **`Windows Key`** or **`` ` ``** | **Pause / Play Virtual Pad** (locks/unlocks cursor without opening Start menu or unfocusing `play.xbox.com`) |
-| **Windows** | **`F1` / `F2` / `F3` / `F4`** | **Switch Scenario** (`On Foot` / `Vehicles` / `Melee` / `Aiming`) |
-| **macOS** | **`⌘ Command`** | **Pause / Play Virtual Pad** (unlocks cursor to manage macOS apps/tabs) |
-| **Windows** | **`Ctrl + Alt + Delete`** | **Emergency Stop** (disconnects the virtual controller immediately) |
+| **macOS** | **`⌘ Command`** or **`` ` ``** | **Pause / Play Virtual Pad** (unlocks cursor to manage macOS apps/tabs) |
+| **Both** | **`F1` / `F2` / `F3` / `F4`** | **Switch Scenario** (`On Foot` / `Vehicles` / `Melee` / `Aiming`; hold `fn` on Mac) |
+| **Both** | **`1`–`8`** | **Weapon wheel slot** (when Weapon wheel slot keys is on) |
+| **Windows** | **`F9`** | **Teach** a new button-prompt icon to the overlay |
+| **Windows** | **`Mouse 4`** | **Stick hold** (hotwiring / key cloner) |
+| **Windows** | **`Ctrl + Alt + Backspace`** or **`Ctrl + Alt + Delete`** | **Emergency Stop** (disconnects the virtual controller immediately) |
 | **macOS** | **`Control + Option + Delete`** | **Emergency Stop** (disconnects the virtual controller immediately) |
 
 ---

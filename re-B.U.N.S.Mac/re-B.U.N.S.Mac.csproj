@@ -4,13 +4,14 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>re-B.U.N.S</AssemblyName>
     <RootNamespace>ReBuns</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>1.6.7.1</Version>
-    <AssemblyVersion>1.6.7.1</AssemblyVersion>
-    <FileVersion>1.6.7.1</FileVersion>
+    <Version>1.7.2.0</Version>
+    <AssemblyVersion>1.7.2.0</AssemblyVersion>
+    <FileVersion>1.7.2.0</FileVersion>
     <Product>re-B.U.N.S (macOS)</Product>
     <Company>FaZeBuns</Company>
   </PropertyGroup>
@@ -20,6 +21,8 @@
     <EmbeddedResource Include="Logo.png" LogicalName="Logo.png" />
     <EmbeddedResource Include="intro.mp3" LogicalName="intro.mp3" />
     <EmbeddedResource Include="..\assets\emulator.html" LogicalName="emulator.html" />
+    <EmbeddedResource Include="..\re-B.U.N.S\Hud\vehicle.onnx" LogicalName="vehicle.onnx" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.20.1" />
     <PackageReference Include="Avalonia" Version="11.1.3" />
     <PackageReference Include="Avalonia.Desktop" Version="11.1.3" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.1.3" />

@@ -33,6 +33,22 @@ public static class Program
         if (args.Any(a => a.Equals("--self-test", StringComparison.OrdinalIgnoreCase)))
             return RunSelfTest();
 
+        // --classify <image...>: vehicle probability for saved screenshots (checks the detector without playing)
+        int ci = Array.FindIndex(args, a => a.Equals("--classify", StringComparison.OrdinalIgnoreCase));
+        if (ci >= 0)
+        {
+            using var m = VehicleModel.TryCreate(out var err);
+            if (m == null) { Console.WriteLine("model failed: " + err); return 1; }
+            foreach (var f in args.Skip(ci + 1))
+            {
+                using var src = SkiaSharp.SKBitmap.Decode(f);
+                if (src == null) { Console.WriteLine($"{f}\tunreadable"); continue; }
+                using var small = src.Resize(new SkiaSharp.SKImageInfo(VehicleModel.InW, VehicleModel.InH, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul), SkiaSharp.SKFilterQuality.High);
+                Console.WriteLine($"{f}\t{m.Classify(small.Bytes):0.000}");
+            }
+            return 0;
+        }
+
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         return 0;
     }
@@ -99,6 +115,44 @@ public static class Program
             throw new Exception("Local HTTP server did not return valid Gamepad Emulator HTML.");
         Console.WriteLine("Local Gamepad HTML Emulator served successfully at http://127.0.0.1:27654/ ✓");
 
+        // 6. Weapon wheel slot key: wheel button held, look stick points at the slot once the wheel is open
+        engine.SimulateInputForTest(InputNames.ToCode("W"), false);
+        engine.SimulateInputForTest(InputNames.ToCode("Mouse1"), false);
+        engine.StepTick(4.0);
+        engine.SimulateWheelKeyForTest(2); // slot 3 = right
+        engine.StepTick(4.0);
+        var w0 = engine.Snapshot;
+        var wheelBtn = rebuns.LayoutId == GtaLayoutId.LeftHanded ? PadTarget.RB : PadTarget.LB;
+        if (!w0.Has(wheelBtn)) throw new Exception("Weapon wheel: wheel button not held right after the slot key.");
+        short early = rebuns.Mouse.Stick == MouseStick.Left ? w0.LX : w0.RX;
+        if (Math.Abs((int)early) > 2000) throw new Exception("Weapon wheel: stick moved before the wheel opened (camera turn).");
+        engine.SimulateWheelElapsedForTest(MacAppSettings.Instance.WeaponWheelHoldMs - 100);
+        engine.StepTick(4.0);
+        var w1 = engine.Snapshot;
+        short late = rebuns.Mouse.Stick == MouseStick.Left ? w1.LX : w1.RX;
+        if (late < 30000) throw new Exception($"Weapon wheel: stick not pointing right at slot 3 (got {late}).");
+        Console.WriteLine($"Weapon wheel slot 3 -> {wheelBtn} held, stick {early} early / {late} once open ✓");
+
+        // 7. Scenario switching API
+        engine.SetScenario(MacEngine.ScenarioVehicles);
+        if (engine.CurrentScenario != MacEngine.ScenarioVehicles) throw new Exception("SetScenario did not switch.");
+        engine.SetScenario(MacEngine.ScenarioOnFoot);
+        Console.WriteLine("Scenario switching ✓");
+
+        // 8. Vehicle detector model loads in ONNX Runtime and gives a probability
+        double pv = MacVehicleDetector.SelfTestClassify();
+        if (double.IsNaN(pv) || pv < 0 || pv > 1) throw new Exception($"Vehicle model returned {pv}.");
+        Console.WriteLine($"Vehicle detector model (ONNX Runtime) loaded, blank frame -> vehicle {pv:P0} ✓");
+
+        // 9. Screen capture APIs callable (CI runners have no Screen Recording permission, so a capture may fail)
+        if (OperatingSystem.IsMacOS())
+        {
+            bool perm = MacScreen.HasPermission();
+            var names = MacScreen.DisplayNames();
+            bool cap = perm && MacScreen.Capture(0, (new byte[VehicleModel.InW * VehicleModel.InH * 4], VehicleModel.InW, VehicleModel.InH));
+            Console.WriteLine($"Screen capture: permission={perm}, displays={names.Count} [{string.Join("; ", names)}], capture={cap} ✓");
+        }
+
         engine.Stop();
         Console.WriteLine("=== ALL re-B.U.N.S macOS SELF-TESTS PASSED ✓ ===");
         return 0;
@@ -114,6 +168,23 @@ public class MacAppSettings
     public bool AutoCheckUpdates { get; set; } = true;
     public bool HasCompletedInitialSetup { get; set; }
     public string LastSelectedProfile { get; set; } = "";
+
+    // Quick scenario switcher (F-keys may need fn on a Mac keyboard)
+    public string HotkeyOnFoot { get; set; } = "F1";
+    public string HotkeyVehicles { get; set; } = "F2";
+    public string HotkeyMelee { get; set; } = "F3";
+    public string HotkeyAiming { get; set; } = "F4";
+
+    // Weapon wheel slot keys
+    public bool WeaponWheelKeys { get; set; } = false;
+    public int WeaponWheelHoldMs { get; set; } = 700;       // how long the wheel button is held (opens the Loadout)
+    public string[] WeaponWheelSlotKeys { get; set; } = DefaultWheelKeys(); // keys for Loadout slots 1-8 (1 = top, clockwise)
+    public static string[] DefaultWheelKeys() => new[] { "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8" };
+
+    // Experimental picture-based On Foot / Vehicles detector
+    public bool AutoScenarioFromPicture { get; set; } = false;
+    public bool RecordScenarioSamples { get; set; } = false;
+    public int DetectorDisplay { get; set; } = 0;           // index into the active display list (0 = main display)
 
     static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -163,6 +234,7 @@ public class MacApp : Application
 public class MacMainWindow : Window
 {
     readonly MacEngine _engine = new();
+    readonly MacVehicleDetector _detector;
     readonly List<Profile> _profiles;
     Profile _cur;
     PadTarget _sel = PadTarget.DUp;
@@ -252,6 +324,10 @@ public class MacMainWindow : Window
         };
         rightHdr.Children.Add(emuBtn);
 
+        var expBtn = MakeGtaButton("🧪 Experimental", false);
+        expBtn.Click += (_, _) => ShowExperimentalWindow();
+        rightHdr.Children.Add(expBtn);
+
         var accessBtn = MakeGtaButton(MacEngine.IsAccessibilityTrusted() ? "✓ macOS Ready" : "⚠ Grant Accessibility", false);
         accessBtn.Click += (_, _) => ShowMacSetupDialog();
         rightHdr.Children.Add(accessBtn);
@@ -275,7 +351,7 @@ public class MacMainWindow : Window
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(8, 2),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock { Text = "v1.6.4 · macOS", FontSize = 11, FontWeight = FontWeight.Bold, Foreground = new SolidColorBrush(Color.Parse("#E0D0E8")) }
+            Child = new TextBlock { Text = $"v{Assembly.GetExecutingAssembly().GetName().Version} · macOS", FontSize = 11, FontWeight = FontWeight.Bold, Foreground = new SolidColorBrush(Color.Parse("#E0D0E8")) }
         });
         leftHdr.Children.Add(new TextBlock { Text = "re-B.U.N.S · GTA 6 KEYBOARD & MOUSE", FontSize = 12, FontWeight = FontWeight.Bold, Foreground = new SolidColorBrush(Color.Parse("#E0D0E8")), VerticalAlignment = VerticalAlignment.Center });
         hdr.Children.Add(leftHdr);
@@ -486,6 +562,8 @@ public class MacMainWindow : Window
         Content = rootGrid;
 
         _engine.StateChanged += () => Dispatcher.UIThread.Post(UpdateStatus);
+        _detector = new MacVehicleDetector(_engine);
+        Closed += (_, _) => { _detector.Dispose(); _engine.Dispose(); };
         RefreshSchematic();
         UpdateStatus();
 
@@ -806,10 +884,137 @@ public class MacMainWindow : Window
         await dlg.ShowDialog(this);
     }
 
+    // ================= Experimental features (ported from Windows, untested on a real Mac) =================
+    Window _expWin;
+
+    void ShowExperimentalWindow()
+    {
+        if (_expWin != null) { _expWin.Activate(); return; }
+        var s = MacAppSettings.Instance;
+        var dim = new SolidColorBrush(Color.Parse("#E0D0E8"));
+        var pink = new SolidColorBrush(Color.Parse("#F687B3"));
+        var sp = new StackPanel { Margin = new Thickness(22), Spacing = 8 };
+        void Head(string t) => sp.Children.Add(new TextBlock { Text = t, FontSize = 12, FontWeight = FontWeight.ExtraBold, Foreground = pink, Margin = new Thickness(0, 10, 0, 0) });
+        void Note(string t) => sp.Children.Add(new TextBlock { Text = t, FontSize = 11.5, Foreground = dim, TextWrapping = TextWrapping.Wrap });
+        CheckBox Check(string t, bool v, Action<bool> set)
+        {
+            var cb = new CheckBox { Content = new TextBlock { Text = t, Foreground = Brushes.White, FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap }, IsChecked = v };
+            cb.IsCheckedChanged += (_, _) => { set(cb.IsChecked == true); s.Save(); };
+            sp.Children.Add(cb);
+            return cb;
+        }
+        // A button that shows a key and rebinds it on click (next key / mouse press)
+        Button KeyButton(Func<string> get, Action<string> set)
+        {
+            var b = MakeGtaButton(InputNames.Pretty(get() ?? "") is { Length: > 0 } t ? t : "—", false);
+            b.MinWidth = 70;
+            b.Click += (_, _) =>
+            {
+                b.Content = "press…";
+                _engine.Capture = name => Dispatcher.UIThread.Post(() =>
+                {
+                    if (name == "Escape") name = ""; // Esc clears
+                    set(name); s.Save(); _engine.ReloadHotkeys();
+                    b.Content = name.Length > 0 ? InputNames.Pretty(name) : "—";
+                });
+            };
+            return b;
+        }
+        StackPanel Row(string label, Control c)
+        {
+            var r = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            r.Children.Add(new TextBlock { Text = label, Width = 150, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center });
+            r.Children.Add(c);
+            return r;
+        }
+
+        sp.Children.Add(new TextBlock { Text = "🧪  EXPERIMENTAL — ported from Windows, not yet tested on a Mac", FontSize = 15, FontWeight = FontWeight.ExtraBold, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap });
+        Note("These work on the Windows version. On macOS they are new and untested — please report what works and what doesn't.");
+
+        // Scenario hotkeys
+        Head("SCENARIO HOTKEYS");
+        Note("Switch which bindings are active while playing. On most Mac keyboards hold fn for F1-F4. Click a key to change it (Esc clears).");
+        sp.Children.Add(Row("On Foot", KeyButton(() => s.HotkeyOnFoot, v => s.HotkeyOnFoot = v)));
+        sp.Children.Add(Row("Land / Water Vehicles", KeyButton(() => s.HotkeyVehicles, v => s.HotkeyVehicles = v)));
+        sp.Children.Add(Row("Melee", KeyButton(() => s.HotkeyMelee, v => s.HotkeyMelee = v)));
+        sp.Children.Add(Row("Aiming", KeyButton(() => s.HotkeyAiming, v => s.HotkeyAiming = v)));
+
+        // Vehicle detector
+        Head("ON FOOT / VEHICLES DETECTOR (PICTURE BASED)");
+        Note("Looks at the screen about 5 times a second while the pad is locked and switches On Foot ↔ Vehicles by itself. After pressing F (enter / exit vehicle) it switches within about a second; otherwise it waits until it is very sure. Needs the Screen Recording permission; the game should fill the chosen display.");
+        Check("Switch On Foot / Vehicles automatically from the picture", s.AutoScenarioFromPicture, v => s.AutoScenarioFromPicture = v);
+        Check("Record training samples (one screenshot a second into a folder named after the current scenario)", s.RecordScenarioSamples, v => s.RecordScenarioSamples = v);
+        Note("While recording, keep the scenario right with your hotkeys. The first 2 s after a scenario change and the first 3 s after F are skipped.");
+        var displays = MacScreen.DisplayNames();
+        var dispBox = new ComboBox { ItemsSource = displays.Count > 0 ? displays : new List<string> { "Display 1 (main)" }, SelectedIndex = Math.Clamp(s.DetectorDisplay, 0, Math.Max(0, displays.Count - 1)), MinWidth = 260 };
+        dispBox.SelectionChanged += (_, _) => { if (dispBox.SelectedIndex >= 0) { s.DetectorDisplay = dispBox.SelectedIndex; s.Save(); } };
+        sp.Children.Add(Row("Game display", dispBox));
+        var permRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var permBtn = MakeGtaButton(MacScreen.HasPermission() ? "✓ Screen Recording allowed" : "⚠ Allow Screen Recording", false);
+        permBtn.Click += (_, _) => { if (!MacScreen.RequestPermission()) MacScreen.OpenPermissionSettings(); };
+        var folderBtn = MakeGtaButton("Open samples folder", false);
+        folderBtn.Click += (_, _) =>
+        {
+            try { Directory.CreateDirectory(MacSampleRecorder.Folder); Process.Start(new ProcessStartInfo("open", $"\"{MacSampleRecorder.Folder}\"") { UseShellExecute = false }); } catch { }
+        };
+        permRow.Children.Add(permBtn); permRow.Children.Add(folderBtn);
+        sp.Children.Add(permRow);
+        var detStatus = new TextBlock { Foreground = new SolidColorBrush(Color.Parse("#3DDC97")), FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap };
+        sp.Children.Add(detStatus);
+
+        // Weapon wheel
+        Head("WEAPON WHEEL SLOT KEYS");
+        Note("Press a slot key to pick that Loadout slot: re-B.U.N.S holds the wheel button and points the look stick at the slot (1 = top, then clockwise). These keys take priority over bindings on the same keys.");
+        Check("Weapon wheel slot keys", s.WeaponWheelKeys, v => s.WeaponWheelKeys = v);
+        var holdLbl = new TextBlock { Text = $"Hold time: {s.WeaponWheelHoldMs} ms", Foreground = Brushes.White };
+        var holdSlider = new Slider { Minimum = 300, Maximum = 2000, Value = s.WeaponWheelHoldMs, Width = 260 };
+        holdSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != RangeBase.ValueProperty) return;
+            s.WeaponWheelHoldMs = (int)Math.Round(holdSlider.Value / 50) * 50;
+            holdLbl.Text = $"Hold time: {s.WeaponWheelHoldMs} ms"; s.Save();
+        };
+        sp.Children.Add(holdLbl); sp.Children.Add(holdSlider);
+        string[] slotNames = { "top", "top-right", "right", "bottom-right", "bottom", "bottom-left", "left", "top-left" };
+        var grid = new WrapPanel();
+        for (int i = 0; i < 8; i++)
+        {
+            int slot = i;
+            var cell = new StackPanel { Margin = new Thickness(0, 0, 10, 6), Spacing = 2 };
+            cell.Children.Add(new TextBlock { Text = $"Slot {slot + 1} ({slotNames[slot]})", FontSize = 11, Foreground = dim });
+            cell.Children.Add(KeyButton(
+                () => { var k = s.WeaponWheelSlotKeys ?? MacAppSettings.DefaultWheelKeys(); return slot < k.Length ? k[slot] : ""; },
+                v => { var k = (s.WeaponWheelSlotKeys ?? MacAppSettings.DefaultWheelKeys()).ToArray(); if (k.Length < 8) Array.Resize(ref k, 8); k[slot] = v; s.WeaponWheelSlotKeys = k; }));
+            grid.Children.Add(cell);
+        }
+        sp.Children.Add(grid);
+        var reset = MakeGtaButton("Reset slot keys to 1-8", false);
+        reset.Click += (_, _) => { s.WeaponWheelSlotKeys = MacAppSettings.DefaultWheelKeys(); s.Save(); _engine.ReloadHotkeys(); _expWin?.Close(); ShowExperimentalWindow(); };
+        sp.Children.Add(reset);
+
+        _expWin = new Window
+        {
+            Title = "re-B.U.N.S — Experimental (macOS)",
+            Width = 620, Height = 820,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = new SolidColorBrush(Color.Parse("#261230")),
+            Content = new ScrollViewer { Content = sp }
+        };
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        t.Tick += (_, _) =>
+        {
+            detStatus.Text = $"Scenario: {_engine.CurrentScenario}   ·   Detector: {_detector.Status}";
+            permBtn.Content = MacScreen.HasPermission() ? "✓ Screen Recording allowed" : "⚠ Allow Screen Recording";
+        };
+        t.Start();
+        _expWin.Closed += (_, _) => { t.Stop(); _engine.Capture = null; _expWin = null; };
+        _expWin.Show(this);
+    }
+
     void UpdateStatus()
     {
         _startBtn.Content = _engine.Running ? "■  STOP VIRTUAL PAD" : "▶  START VIRTUAL PAD";
         _startBtn.Background = new SolidColorBrush(Color.Parse(_engine.Running ? "#9A2842" : "#1E8A5A"));
-        _statusText.Text = !_engine.Running ? "STOPPED" : (_engine.Locked ? "LOCKED · CONTROLLER ON (⌘ = Unlock)" : "UNLOCKED · Press ⌘ to Lock");
+        _statusText.Text = !_engine.Running ? "STOPPED" : (_engine.Locked ? $"LOCKED · {_engine.CurrentScenario.ToUpperInvariant()} (⌘ = Unlock)" : "UNLOCKED · Press ⌘ to Lock");
     }
 }

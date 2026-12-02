@@ -100,6 +100,10 @@ public static class MacNative
         0x3B or 0x3E => 0xA2 /* Control -> LControlKey */,
         0x7B => 0x25 /* Left */, 0x7C => 0x27 /* Right */, 0x7D => 0x28 /* Down */, 0x7E => 0x26 /* Up */,
         0x75 => 0x2E /* Forward Delete */,
+        0x32 => 0xC0 /* ` Backtick (Oemtilde) */,
+        // Function keys (F1-F12 -> VK 0x70-0x7B)
+        0x7A => 0x70, 0x78 => 0x71, 0x63 => 0x72, 0x76 => 0x73, 0x60 => 0x74, 0x61 => 0x75,
+        0x62 => 0x76, 0x64 => 0x77, 0x65 => 0x78, 0x6D => 0x79, 0x67 => 0x7A, 0x6F => 0x7B,
         _ => 0
     };
 }
@@ -120,7 +124,9 @@ public static class InputNames
         ["LShiftKey"] = 0xA0, ["RShiftKey"] = 0xA1,
         ["LControlKey"] = 0xA2, ["RControlKey"] = 0xA3,
         ["LMenu"] = 0xA4, ["RMenu"] = 0xA5,
-        ["Oemcomma"] = 0xBC, ["OemPeriod"] = 0xBE, ["Capital"] = 0x14
+        ["Oemcomma"] = 0xBC, ["OemPeriod"] = 0xBE, ["Capital"] = 0x14, ["Oemtilde"] = 0xC0,
+        ["F1"] = 0x70, ["F2"] = 0x71, ["F3"] = 0x72, ["F4"] = 0x73, ["F5"] = 0x74, ["F6"] = 0x75,
+        ["F7"] = 0x76, ["F8"] = 0x77, ["F9"] = 0x78, ["F10"] = 0x79, ["F11"] = 0x7A, ["F12"] = 0x7B
     };
 
     static readonly Dictionary<int, string> CodeToName;
@@ -231,6 +237,7 @@ public sealed class MacEngine : IDisposable
 
     public MacEngine()
     {
+        ReloadHotkeys();
         EnsureBrowserExtensionInstalled();
         StartLocalGamepadServer();
         if (OperatingSystem.IsMacOS())
@@ -430,6 +437,41 @@ public sealed class MacEngine : IDisposable
                 return cgEvent;
             }
 
+            // F = Enter / Exit Vehicle: the vehicle detector decides quickly in the seconds after it (the key still reaches its binding)
+            if (isDown && code == 'F' && Active) Volatile.Write(ref _lastEnterExitMs, Environment.TickCount64);
+
+            // Weapon wheel slot keys (1-8 by default): hold the wheel button, point the look stick at the slot, release
+            int wheelIdx = MacAppSettings.Instance.WeaponWheelKeys ? Array.IndexOf(_hkWheel, code) : -1;
+            if (wheelIdx >= 0 && (Active || _swallowedDown[code]))
+            {
+                if (isDown)
+                {
+                    if (!_swallowedDown[code] && Active) { Volatile.Write(ref _wheelStart, Environment.TickCount64); _wheelSlot = wheelIdx; }
+                    _swallowedDown[code] = true;
+                }
+                else _swallowedDown[code] = false;
+                return IntPtr.Zero;
+            }
+
+            // Quick scenario switcher: F1 On Foot, F2 Vehicles, F3 Melee, F4 Aiming (configurable)
+            if (Active && isDown && type == MacNative.kCGEventKeyDown)
+            {
+                string sc = code == _hkOnFoot ? ScenarioOnFoot : code == _hkVehicles ? ScenarioVehicles
+                          : code == _hkMelee ? "Melee" : code == _hkAiming ? "Aiming" : null;
+                if (sc != null)
+                {
+                    _swallowedDown[code] = true;
+                    SetScenario(sc);
+                    return IntPtr.Zero;
+                }
+            }
+            if (!isDown && _swallowedDown[code])
+            {
+                _swallowedDown[code] = false;
+                RecordKeyUp(code);
+                return IntPtr.Zero;
+            }
+
             if (Active && _mapped[code])
             {
                 if (isDown) RecordKeyDown(code); else RecordKeyUp(code);
@@ -494,8 +536,60 @@ public sealed class MacEngine : IDisposable
     int[] _lastDoubleTap = Array.Empty<int>();
     long[] _pulseUntil = Array.Empty<long>();
 
-    public string CurrentScenario { get; set; } = "On Foot";
+    public const string ScenarioOnFoot = "On Foot", ScenarioVehicles = "Land / Water Vehicles";
+    public string CurrentScenario { get; private set; } = ScenarioOnFoot;
     long _lastMoveTick;
+
+    /// <summary>Switch scenario (hotkeys, vehicle detector); thread-safe.</summary>
+    public void SetScenario(string scenario)
+    {
+        if (string.Equals(CurrentScenario, scenario, StringComparison.OrdinalIgnoreCase)) return;
+        CurrentScenario = scenario;
+        StateChanged?.Invoke();
+    }
+
+    long _lastEnterExitMs;
+    /// <summary>Tick count of the last F (Enter / Exit Vehicle) press while the pad is active, 0 if none.</summary>
+    public long LastEnterExitMs => Volatile.Read(ref _lastEnterExitMs);
+
+    // Cached hotkey codes (0 = disabled)
+    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming;
+    readonly int[] _hkWheel = new int[8];
+    readonly bool[] _swallowedDown = new bool[InputNames.Max];
+
+    // ---- Weapon wheel slot keys ----
+    volatile int _wheelSlot = -1;   // slot being selected (0-7), -1 = none
+    long _wheelStart;               // TickCount64 when its key was pressed
+    /// <summary>Loadout wheel slot directions (degrees clockwise from up), measured on the game's wheel: 1 = top, clockwise.</summary>
+    static readonly double[] WheelSlotDeg = { 0, 56, 90, 126, 180, 234, 270, 304 };
+    // The stick only moves once the wheel is open (it opens partway into the hold); pushing it earlier turned the camera.
+    const int WheelStickLeadMs = 300, WheelStickMinMs = 300, WheelStickAfterMs = 150;
+
+    static int HotkeyCode(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return 0;
+        int c = InputNames.ToCode(name);
+        return c > 6 && c < 0x100 ? c : 0;
+    }
+
+    public void ReloadHotkeys()
+    {
+        var s = MacAppSettings.Instance;
+        _hkOnFoot = HotkeyCode(s.HotkeyOnFoot);
+        _hkVehicles = HotkeyCode(s.HotkeyVehicles);
+        _hkMelee = HotkeyCode(s.HotkeyMelee);
+        _hkAiming = HotkeyCode(s.HotkeyAiming);
+        var wk = s.WeaponWheelSlotKeys ?? MacAppSettings.DefaultWheelKeys();
+        for (int i = 0; i < _hkWheel.Length; i++) _hkWheel[i] = i < wk.Length ? HotkeyCode(wk[i]) : 0;
+    }
+
+    /// <summary>Self-test hook: press a weapon wheel slot key as if typed.</summary>
+    public void SimulateWheelKeyForTest(int slot)
+    {
+        Volatile.Write(ref _wheelStart, Environment.TickCount64);
+        _wheelSlot = slot;
+    }
+    public void SimulateWheelElapsedForTest(long elapsedMs) => Volatile.Write(ref _wheelStart, Environment.TickCount64 - elapsedMs);
 
     public void StepTick(double dtMs)
     {
@@ -618,6 +712,27 @@ public sealed class MacEngine : IDisposable
             }
         }
         else { _vx = _vy = 0; }
+
+        // Weapon wheel slot pick: wheel button held for WeaponWheelHoldMs; the look stick (the one the mouse drives)
+        // points at the slot from shortly before the wheel opens until just after the button is released.
+        int ws = _wheelSlot;
+        if (ws >= 0)
+        {
+            long el = tick - Volatile.Read(ref _wheelStart);
+            int hold = Math.Clamp(MacAppSettings.Instance.WeaponWheelHoldMs, 300, 2000);
+            if (!active || el >= hold + WheelStickAfterMs) Interlocked.CompareExchange(ref _wheelSlot, -1, ws);
+            else
+            {
+                var wheelBtn = p.LayoutId == GtaLayoutId.LeftHanded ? PadTarget.RB : PadTarget.LB;
+                if (el < hold) btnMask |= 1u << (int)wheelBtn;
+                if (el >= Math.Max(WheelStickMinMs, hold - WheelStickLeadMs))
+                {
+                    double a = WheelSlotDeg[ws] * Math.PI / 180;
+                    if (p.Mouse.Stick == MouseStick.Left) { lx = Math.Sin(a); ly = Math.Cos(a); }
+                    else { rx = Math.Sin(a); ry = Math.Cos(a); }
+                }
+            }
+        }
 
         Snapshot = new PadSnapshot
         {
