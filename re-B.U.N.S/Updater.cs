@@ -34,7 +34,6 @@ public class AppSettings
     public bool LockAlsoWindowsKey { get; set; } = true;
     public string HotkeyStop { get; set; } = "Back";
     public bool StopRequiresCtrlAlt { get; set; } = true;
-    public string HotkeyTeach { get; set; } = "F9";
     // Held: the mouse places the stick like a thumb and it stays there (hold down for hotwiring, circle for the key cloner)
     public string HotkeyStickHold { get; set; } = "Mouse4";
 
@@ -54,12 +53,12 @@ public class AppSettings
     [System.Text.Json.Serialization.JsonIgnore]
     public bool HotkeysAreDefault =>
         HotkeyOnFoot == "F1" && HotkeyVehicles == "F2" && HotkeyMelee == "F3" && HotkeyAiming == "F4" &&
-        HotkeyLock == "Oemtilde" && LockAlsoWindowsKey && HotkeyStop == "Back" && StopRequiresCtrlAlt && HotkeyTeach == "F9" && HotkeyStickHold == "Mouse4";
+        HotkeyLock == "Oemtilde" && LockAlsoWindowsKey && HotkeyStop == "Back" && StopRequiresCtrlAlt && HotkeyStickHold == "Mouse4";
 
     public void ResetHotkeys()
     {
         HotkeyOnFoot = "F1"; HotkeyVehicles = "F2"; HotkeyMelee = "F3"; HotkeyAiming = "F4";
-        HotkeyLock = "Oemtilde"; LockAlsoWindowsKey = true; HotkeyStop = "Back"; StopRequiresCtrlAlt = true; HotkeyTeach = "F9"; HotkeyStickHold = "Mouse4";
+        HotkeyLock = "Oemtilde"; LockAlsoWindowsKey = true; HotkeyStop = "Back"; StopRequiresCtrlAlt = true; HotkeyStickHold = "Mouse4";
         WeaponWheelSlotKeys = DefaultWheelKeys();
     }
 

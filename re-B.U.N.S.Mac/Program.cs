@@ -144,7 +144,8 @@ public static class Program
         // 6. Weapon wheel slot key: wheel button held, look stick points at the slot once the wheel is open
         engine.SimulateInputForTest(InputNames.ToCode("W"), false);
         engine.SimulateInputForTest(InputNames.ToCode("Mouse1"), false);
-        engine.StepTick(4.0);
+        Thread.Sleep(60); // the mouse stop cutoff runs on real time: let the earlier mouse look settle
+        for (int i = 0; i < 30; i++) engine.StepTick(4.0);
         engine.SimulateWheelKeyForTest(2); // slot 3 = right
         engine.StepTick(4.0);
         var w0 = engine.Snapshot;
@@ -243,16 +244,6 @@ public static class Program
             if (found.Length > placed.Length) throw new Exception("Prompt overlay found icons that are not there.");
             Console.WriteLine("Prompt overlay detection ✓");
 
-            // Teach: a crop saved as a new icon is stored and loads as a template
-            int before = store.Count;
-            var crop = new byte[40 * 30 * 4];
-            for (int i = 0; i < crop.Length; i += 4) { byte v = (byte)((i / 4) % 40 < 20 ? 230 : 30); crop[i] = crop[i + 1] = crop[i + 2] = v; crop[i + 3] = 255; }
-            store.Add(crop, 40, 30, PadTarget.RB, 2160);
-            var taught = store.Snapshot().Last();
-            if (store.Count != before + 1 || !File.Exists(PromptIconStore.PathOf(taught))) throw new Exception("Teach: the taught icon was not saved.");
-            using var back = OpenCvSharp.Cv2.ImRead(PromptIconStore.PathOf(taught), OpenCvSharp.ImreadModes.Unchanged);
-            if (back.Width != 40 || back.Height != 30) throw new Exception($"Teach: saved icon is {back.Width}x{back.Height}, expected 40x30.");
-            Console.WriteLine($"Teach: icon saved as {taught.File} ({back.Width}x{back.Height}, {back.Channels()} ch) ✓");
         }
         finally
         {
@@ -283,7 +274,6 @@ public class MacAppSettings
     public string HotkeyAiming { get; set; } = "F4";
     public bool AutoSwitchAimOnRightClick { get; set; } = false;
     public string HotkeyStickHold { get; set; } = "Mouse4";  // hold: the mouse places the stick and it stays (hotwiring / key cloner)
-    public string HotkeyTeach { get; set; } = "F9";          // teach a new button-prompt icon to the overlay
 
     // Weapon wheel slot keys
     public bool WeaponWheelKeys { get; set; } = false;
@@ -693,7 +683,6 @@ public class MacMainWindow : Window
             _ovWin = new MacPromptOverlayWindow(() => _cur);
             _prompt = new PromptDetector(_engine, _icons, s => _ovWin.Post(s));
             if (MacAppSettings.Instance.OverlayEnabled) _ovWin.Show();
-            _engine.TeachRequested += () => Dispatcher.UIThread.Post(BeginTeach);
         }
         catch (Exception ex) { PromptLog.Write("Button prompt overlay failed to start", ex); _overlayError = ex.Message; }
         Closed += (_, _) => { _prompt?.Dispose(); _ovWin?.Close(); _detector.Dispose(); _engine.Dispose(); };
@@ -1019,38 +1008,6 @@ public class MacMainWindow : Window
 
     // ================= Experimental features (ported from Windows, untested on a real Mac) =================
     Window _expWin;
-    MacPromptTeachWindow _teachWin;
-    string _teachNote = "";
-
-    /// <summary>Teach hotkey: freeze the game display and let the user cut out a new button-prompt icon.</summary>
-    void BeginTeach()
-    {
-        if (_teachWin != null || _icons == null) return;
-        try
-        {
-            int disp = MacAppSettings.Instance.DetectorDisplay;
-            if (!MacScreen.HasPermission()) { _teachNote = "Teach needs the Screen Recording permission."; MacScreen.RequestPermission(); return; }
-            if (!MacScreen.DisplayPixels(disp, out var rect, out _)) { _teachNote = "Teach failed — display not found."; return; }
-            var frame = new byte[rect.Width * rect.Height * 4];
-            if (!MacScreen.CaptureArea(disp, rect, frame)) { _teachNote = "Teach failed — screen capture failed."; return; }
-            _engine.Unlock(); // free the mouse so the user can drag a rectangle
-            var win = new MacPromptTeachWindow(frame, rect.Width, rect.Height, disp, _cur?.ControllerType ?? ControllerType.Xbox, (target, crop, w, h) =>
-            {
-                _icons.Add(crop, w, h, target, rect.Height);
-                _teachNote = $"Saved {ControllerNames.ButtonName(target, _cur?.ControllerType ?? ControllerType.Xbox)} icon.";
-            });
-            _teachWin = win;
-            win.Closed += (_, _) => _teachWin = null;
-            win.Show();
-            win.Activate();
-        }
-        catch (Exception ex)
-        {
-            _teachWin = null;
-            PromptLog.Write("Teach failed", ex);
-            _teachNote = "Teach failed: " + ex.Message;
-        }
-    }
 
     void ShowExperimentalWindow()
     {
@@ -1130,7 +1087,7 @@ public class MacMainWindow : Window
 
         // Button prompt overlay
         Head("BUTTON PROMPT OVERLAY");
-        Note("Shows your key on top of the game's controller prompts (A, ✕, LB, D-pad…) on the game display chosen above, and follows them as they move. Needs the Screen Recording permission; clicks pass through it. Uses the built-in prompt icons (teaching new icons is Windows-only for now).");
+        Note("Shows your key on top of the game's controller prompts (A, ✕, LB, D-pad…) on the game display chosen above, and follows them as they move. Needs the Screen Recording permission; clicks pass through it. Uses the built-in Xbox and PlayStation 5 prompt icons.");
         Check("Show my keys over button prompts", s.OverlayEnabled, v =>
         {
             s.OverlayEnabled = v;
@@ -1148,16 +1105,6 @@ public class MacMainWindow : Window
         sp.Children.Add(scoreLbl); sp.Children.Add(scoreSlider);
         var ovStatus = new TextBlock { Foreground = new SolidColorBrush(Color.Parse("#3DDC97")), FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap };
         sp.Children.Add(ovStatus);
-        Note("Teach a prompt the overlay doesn't know: with the pad running, press the teach key while the prompt is on screen (or use the button below and switch to the game within 3 s), drag a box around the icon and pick its button.");
-        sp.Children.Add(Row("Teach key", KeyButton(() => s.HotkeyTeach, v => s.HotkeyTeach = v)));
-        var teachBtn = MakeGtaButton("Teach in 3 s", false);
-        teachBtn.Click += async (_, _) =>
-        {
-            for (int n = 3; n > 0; n--) { teachBtn.Content = $"Teach in {n}…"; await Task.Delay(1000); }
-            teachBtn.Content = "Teach in 3 s";
-            BeginTeach();
-        };
-        sp.Children.Add(teachBtn);
 
         // Stick hold & flick carry
         Head("STICK HOLD & FLICKS");
@@ -1216,8 +1163,7 @@ public class MacMainWindow : Window
         t.Tick += (_, _) =>
         {
             detStatus.Text = $"Scenario: {_engine.CurrentScenario}   ·   Detector: {_detector.Status}";
-            ovStatus.Text = "Overlay: " + (_overlayError != null ? "failed to start: " + _overlayError : _prompt?.StatusText() ?? "unavailable")
-                + (_teachNote.Length > 0 ? "   ·   " + _teachNote : "");
+            ovStatus.Text = "Overlay: " + (_overlayError != null ? "failed to start: " + _overlayError : _prompt?.StatusText() ?? "unavailable");
             permBtn.Content = MacScreen.HasPermission() ? "✓ Screen Recording allowed" : "⚠ Allow Screen Recording";
         };
         t.Start();

@@ -213,7 +213,6 @@ public partial class MainWindow : Window
         if (Is(s.HotkeyVehicles)) return "Vehicles";
         if (Is(s.HotkeyMelee)) return "Melee";
         if (Is(s.HotkeyAiming)) return "Aiming";
-        if (Is(s.HotkeyTeach)) return "Teach overlay icon";
         if (Is(s.HotkeyStickHold)) return "Stick hold";
         if (s.WeaponWheelKeys && (s.WeaponWheelSlotKeys ?? AppSettings.DefaultWheelKeys()).Any(Is)) return "Weapon wheel slot";
         return null;
@@ -221,7 +220,7 @@ public partial class MainWindow : Window
 
     static string HotkeyBadge(string role) => role switch
     {
-        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Stop" => "STOP", "Teach overlay icon" => "TEACH", "Stick hold" => "HOLD", "Weapon wheel slot" => "SLOT", _ => "KEY"
+        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Stop" => "STOP", "Stick hold" => "HOLD", "Weapon wheel slot" => "SLOT", _ => "KEY"
     };
 
     static string LockButtonText()
@@ -1196,7 +1195,7 @@ public partial class MainWindow : Window
         }
         if (selRole != null)
         {
-            string what = selRole == "Stop" ? "Stop hotkey" : selRole == "Teach overlay icon" ? "overlay icon-teaching hotkey" : selRole + " scenario hotkey";
+            string what = selRole == "Stop" ? "Stop hotkey" : selRole + " scenario hotkey";
             KbSelSub.Text = $"{InputNames.Pretty(_selKeyInput)} is the {what}. Change it in the Hotkeys panel below the keyboard.";
             return;
         }
@@ -1613,7 +1612,6 @@ public partial class MainWindow : Window
         RefreshFooter();
         RefreshKeyboardCaps();
         BuildKeyInspector();
-        UpdateOverlayHint();
     }
 
     void BuildHotkeysPanel()
@@ -1680,7 +1678,6 @@ public partial class MainWindow : Window
         AddItem("Aiming", false, false, () => s.HotkeyAiming, v => s.HotkeyAiming = v);
         AddItem("Lock / Unlock", false, true, () => s.HotkeyLock, v => s.HotkeyLock = v);
         AddItem("Stop", true, false, () => s.HotkeyStop, v => s.HotkeyStop = v);
-        AddItem("Teach overlay icon", false, false, () => s.HotkeyTeach, v => s.HotkeyTeach = v);
         AddItem("Stick hold", false, false, () => s.HotkeyStickHold, v => s.HotkeyStickHold = v, allowMouse: true,
             tip: "While held, the mouse moves the stick like your thumb and it stays there instead of springing back to centre.\n" +
                  "Hotwiring: hold it and move the mouse down. Key cloner: hold it and move the mouse in circles.");

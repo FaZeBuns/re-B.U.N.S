@@ -112,8 +112,10 @@ public sealed class PromptIconStore
         if (installed > 0) Changed?.Invoke();
     }
 
-    public int Count { get { lock (_lock) return _icons.Count; } }
-    public PromptIcon[] Snapshot() { lock (_lock) return _icons.ToArray(); }
+    public int Count { get { lock (_lock) return _icons.Count(i => IsBuiltIn(i.File)); } }
+    /// <summary>Built-in icons only (icons taught by older versions are no longer used).</summary>
+    public PromptIcon[] Snapshot() { lock (_lock) return _icons.Where(i => IsBuiltIn(i.File)).ToArray(); }
+    static bool IsBuiltIn(string file) => file.StartsWith("gta6menu_", StringComparison.OrdinalIgnoreCase);
     public static string PathOf(PromptIcon i) => Path.Combine(Dir, i.File);
 
     void SaveJson()
@@ -126,37 +128,6 @@ public sealed class PromptIconStore
         catch (Exception ex) { PromptLog.Write("Failed to write icons.json", ex); }
     }
 
-    /// <summary>Saves a taught icon: <paramref name="bgra"/> is the w x h full-resolution crop (BGRA), stored as PNG.</summary>
-    public unsafe void Add(byte[] bgra, int w, int h, PadTarget target, int teachTargetHeight)
-    {
-        Directory.CreateDirectory(Dir);
-        string file = $"icon_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{target}.png";
-        var info = new SkiaSharp.SKImageInfo(w, h, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
-        fixed (byte* p = bgra)
-        {
-            using var img = SkiaSharp.SKImage.FromPixelCopy(info, (IntPtr)p, w * 4);
-            using var data = img.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
-            using var fs = System.IO.File.Create(Path.Combine(Dir, file));
-            data.SaveTo(fs);
-        }
-        lock (_lock)
-        {
-            _icons.Add(new PromptIcon { File = file, Target = target, TeachTargetHeight = teachTargetHeight });
-            SaveJson();
-        }
-        Changed?.Invoke();
-    }
-
-    public void Remove(PromptIcon icon)
-    {
-        lock (_lock)
-        {
-            _icons.RemoveAll(i => i.File == icon.File);
-            SaveJson();
-        }
-        try { System.IO.File.Delete(PathOf(icon)); } catch { }
-        Changed?.Invoke();
-    }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -301,8 +272,6 @@ public sealed class PromptDetector : IDisposable
 
 
     // ---- Window capture (an app window target): only that window's own pixels, never other windows on top ----
-
-
 
 
 

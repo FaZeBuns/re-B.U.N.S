@@ -1,4 +1,4 @@
-﻿"""Builds re-B.U.N.S.Mac/MacPromptDetector.cs from the Windows PromptOverlay.cs (icon store + detector),
+"""Builds re-B.U.N.S.Mac/MacPromptDetector.cs from the Windows PromptOverlay.cs (icon store + detector),
 replacing the Windows-only members with Mac versions (from macov_parts/*.cs)."""
 import os, re, sys
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -40,7 +40,7 @@ def replace_member(s, sig, new):
     a, b = member_span(s, sig)
     return s[:a] + new + s[b:]
 
-def remove_member(s, sig): return replace_member(s, sig, "")
+def remove_member(s, sig): return replace_member(s, sig, "") if sig in s else s  # already gone upstream: fine
 
 parts = {}
 for f in os.listdir(os.path.join(HERE, "macov_parts")):
@@ -59,7 +59,6 @@ for sig, part in [
     ("void FollowLoop()", "FollowLoop"),
     ("bool FollowStep()", "FollowStep"),
     ("public void Dispose()\n    {\n        _stop = true;", "Dispose"),
-    ("public void Add(Drw.Bitmap crop, PadTarget target, int teachTargetHeight)", "AddIcon"),
 ]:
     body = replace_member(body, sig, parts[part])
 

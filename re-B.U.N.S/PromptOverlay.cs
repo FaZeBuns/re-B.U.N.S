@@ -297,8 +297,10 @@ public sealed class PromptIconStore
         if (installed > 0) Changed?.Invoke();
     }
 
-    public int Count { get { lock (_lock) return _icons.Count; } }
-    public PromptIcon[] Snapshot() { lock (_lock) return _icons.ToArray(); }
+    public int Count { get { lock (_lock) return _icons.Count(i => IsBuiltIn(i.File)); } }
+    /// <summary>Built-in icons only (icons taught by older versions are no longer used).</summary>
+    public PromptIcon[] Snapshot() { lock (_lock) return _icons.Where(i => IsBuiltIn(i.File)).ToArray(); }
+    static bool IsBuiltIn(string file) => file.StartsWith("gta6menu_", StringComparison.OrdinalIgnoreCase);
     public static string PathOf(PromptIcon i) => Path.Combine(Dir, i.File);
 
     void SaveJson()
@@ -311,29 +313,6 @@ public sealed class PromptIconStore
         catch (Exception ex) { PromptLog.Write("Failed to write icons.json", ex); }
     }
 
-    public void Add(Drw.Bitmap crop, PadTarget target, int teachTargetHeight)
-    {
-        Directory.CreateDirectory(Dir);
-        string file = $"icon_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{target}.png";
-        crop.Save(Path.Combine(Dir, file), Drw.Imaging.ImageFormat.Png);
-        lock (_lock)
-        {
-            _icons.Add(new PromptIcon { File = file, Target = target, TeachTargetHeight = teachTargetHeight });
-            SaveJson();
-        }
-        Changed?.Invoke();
-    }
-
-    public void Remove(PromptIcon icon)
-    {
-        lock (_lock)
-        {
-            _icons.RemoveAll(i => i.File == icon.File);
-            SaveJson();
-        }
-        try { System.IO.File.Delete(PathOf(icon)); } catch { }
-        Changed?.Invoke();
-    }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -456,7 +435,7 @@ public sealed class PromptDetector : IDisposable
         {
             case OverlayState.Off: return "Off";
             case OverlayState.NotLocked: return "Waiting — pad not locked";
-            case OverlayState.NoIcons: return "No icons taught yet";
+            case OverlayState.NoIcons: return "No prompt icons";
             case OverlayState.NoTarget: return $"Waiting — {AppSettings.Instance.OverlayTargetProcess} window not found (minimized?)";
             case OverlayState.Error: return $"Error: {_error} (see crash.log)";
             default:
@@ -513,26 +492,6 @@ public sealed class PromptDetector : IDisposable
         var wc = WindowCapture.TryCreate(hwnd);
         if (wc == null) { _wcapRetryAt = Environment.TickCount64 + 10000; PromptLog.Write("Window capture unavailable; using screen capture"); return; }
         Volatile.Write(ref _wcap, wc);
-    }
-
-    /// <summary>Teach flow: a full-resolution image of the target (the window's own content when window capture runs).</summary>
-    public Drw.Bitmap CaptureTarget(Drw.Rectangle r)
-    {
-        var wc = Volatile.Read(ref _wcap);
-        if (wc != null && !wc.Closed)
-        {
-            try { var b = wc.SnapshotBitmap(); if (b != null) return b; } catch (Exception ex) { PromptLog.Write("Window snapshot failed", ex); }
-        }
-        return CaptureOnce(r);
-    }
-
-    /// <summary>Single full-resolution screen grab (GDI), used by the teach flow. Caller disposes.</summary>
-    public static Drw.Bitmap CaptureOnce(Drw.Rectangle r)
-    {
-        var bmp = new Drw.Bitmap(r.Width, r.Height, Drw.Imaging.PixelFormat.Format32bppRgb);
-        using var g = Drw.Graphics.FromImage(bmp);
-        g.CopyFromScreen(r.X, r.Y, 0, 0, r.Size, Drw.CopyPixelOperation.SourceCopy);
-        return bmp;
     }
 
     OverlayState Evaluate()

@@ -301,9 +301,6 @@ public sealed class MacEngine : IDisposable
         StateChanged?.Invoke();
     }
 
-    /// <summary>Frees the mouse (teach window: the user drags a rectangle).</summary>
-    public void Unlock() => SetLocked(false);
-
     void SetLocked(bool v)
     {
         if (v && !Running) v = false;
@@ -456,20 +453,6 @@ public sealed class MacEngine : IDisposable
                 return IntPtr.Zero;
             }
 
-            // Teach hotkey (F9): capture a button-prompt icon for the overlay (locked or unlocked while running)
-            int hkTeach = _hkTeach;
-            if (Running && hkTeach != 0 && code == hkTeach)
-            {
-                if (isDown)
-                {
-                    bool first = !_swallowedDown[code];
-                    _swallowedDown[code] = true;
-                    if (first) { try { TeachRequested?.Invoke(); } catch { } }
-                }
-                else _swallowedDown[code] = false;
-                return IntPtr.Zero;
-            }
-
             // Stick hold (keyboard key variant)
             int hkHold = _hkHold;
             if (hkHold != 0 && code == hkHold && (Active || _stickHold || _swallowedDown[code]))
@@ -604,10 +587,8 @@ public sealed class MacEngine : IDisposable
     public long LastEnterExitMs => Volatile.Read(ref _lastEnterExitMs);
 
     // Cached hotkey codes (0 = disabled)
-    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkTeach, _hkHold;
+    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkHold;
     volatile bool _stickHold; // stick-hold key is down: the mouse places the stick and it stays there
-    /// <summary>Teach hotkey pressed (raised on the event-tap thread).</summary>
-    public event Action TeachRequested;
     readonly int[] _hkWheel = new int[8];
     readonly bool[] _swallowedDown = new bool[InputNames.Max];
 
@@ -633,7 +614,6 @@ public sealed class MacEngine : IDisposable
         _hkVehicles = HotkeyCode(s.HotkeyVehicles);
         _hkMelee = HotkeyCode(s.HotkeyMelee);
         _hkAiming = HotkeyCode(s.HotkeyAiming);
-        _hkTeach = HotkeyCode(s.HotkeyTeach);
         // Stick hold also accepts the middle / side mouse buttons (it's used together with the mouse)
         int hold = string.IsNullOrWhiteSpace(s.HotkeyStickHold) ? 0 : InputNames.ToCode(s.HotkeyStickHold);
         _hkHold = hold is > 3 and < 0x100 ? hold : 0;

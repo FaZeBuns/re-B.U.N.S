@@ -9,18 +9,15 @@ using Drw = System.Drawing;
 
 namespace ReBuns;
 
-// Button Prompt Overlay glue: lifecycle, teach flow and the BUTTON PROMPT OVERLAY settings card.
+// Button Prompt Overlay glue: lifecycle and the BUTTON PROMPT OVERLAY settings card.
 public partial class MainWindow
 {
     PromptIconStore _ovStore;
     PromptDetector _ovDetector;
     PromptOverlayWindow _ovWindow;
-    PromptTeachWindow _teachWin;
-    DispatcherTimer _ovTimer, _ovSaveTimer, _countdownTimer;
+    DispatcherTimer _ovTimer, _ovSaveTimer;
     Process _ovProc;
-    TextBlock _ovStatus, _ovHint;
-    StackPanel _ovIconList;
-    Button _ovTeachBtn;
+    TextBlock _ovStatus;
     string _ovNote = "";
     long _ovNoteUntil;
 
@@ -37,8 +34,6 @@ public partial class MainWindow
             _ovStore.InstallBundled();
             _ovWindow = new PromptOverlayWindow(_engine, () => _cur);
             _ovDetector = new PromptDetector(_engine, _ovStore, _ovWindow.Post);
-            _engine.TeachRequested += () => Dispatcher.BeginInvoke(new Action(() => BeginTeach()));
-            _ovStore.Changed += () => Dispatcher.BeginInvoke(new Action(RefreshOverlayIconList));
 
             _ovTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _ovTimer.Tick += (_, _) => UpdateOverlayStatus();
@@ -51,9 +46,8 @@ public partial class MainWindow
 
     void ShutdownPromptOverlay()
     {
-        try { _ovTimer?.Stop(); _countdownTimer?.Stop(); } catch { }
+        try { _ovTimer?.Stop(); } catch { }
         try { _ovDetector?.Dispose(); } catch (Exception ex) { PromptLog.Write("Detector dispose failed", ex); }
-        try { _teachWin?.Close(); } catch { }
         try { _ovWindow?.Close(); } catch { }
         try { _ovProc?.Dispose(); } catch { }
     }
@@ -65,66 +59,6 @@ public partial class MainWindow
         UpdateOverlayStatus();
     }
 
-    // ---------------- Teach flow ----------------
-    void BeginTeach()
-    {
-        if (_teachWin != null || _ovDetector == null) return;
-        try
-        {
-            if (!_ovDetector.TryResolveTarget(out var rect, out var desc))
-            {
-                SetOverlayNote("Teach failed — capture target not found (" + (string.IsNullOrWhiteSpace(AppSettings.Instance.OverlayTargetProcess) ? "locked screen" : AppSettings.Instance.OverlayTargetProcess) + ").");
-                return;
-            }
-            _engine.Unlock(); // free the mouse so the user can drag a rectangle
-            var frame = _ovDetector.CaptureTarget(rect);
-            var win = new PromptTeachWindow(frame, rect, _engine.ControllerType, (target, crop) =>
-            {
-                _ovStore.Add(crop, target, frame.Height);
-                SetOverlayNote($"Saved {ControllerNames.ButtonName(target, _engine.ControllerType)} icon.");
-            });
-            _teachWin = win;
-            win.Closed += (_, _) => _teachWin = null;
-            win.Show();
-            win.Activate();
-        }
-        catch (Exception ex)
-        {
-            _teachWin = null;
-            PromptLog.Write("Teach failed", ex);
-            SetOverlayNote("Teach failed: " + ex.Message);
-        }
-    }
-
-    void StartTeachCountdown()
-    {
-        if (_countdownTimer != null && _countdownTimer.IsEnabled) return;
-        int n = 3;
-        _ovTeachBtn.Content = $"Teach in {n}…";
-        _countdownTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _countdownTimer.Tick += (_, _) =>
-        {
-            n--;
-            if (n > 0) { _ovTeachBtn.Content = $"Teach in {n}…"; return; }
-            _countdownTimer.Stop();
-            _ovTeachBtn.Content = "Teach icon (3 s countdown)";
-            BeginTeach();
-        };
-        _countdownTimer.Start();
-    }
-
-    // ---------------- Settings card ----------------
-    string TeachKeyHint()
-    {
-        var k = AppSettings.Instance.HotkeyTeach;
-        return IsKeySet(k) ? $"Or press [{HkName(k)}] in game while a prompt is visible"
-                           : "Or set a Teach hotkey in the Hotkeys panel to capture while in game";
-    }
-
-    void UpdateOverlayHint()
-    {
-        if (_ovHint != null) _ovHint.Text = TeachKeyHint();
-    }
 
     void BuildOverlayCard(StackPanel c, Action<StackPanel, string, bool, Action<bool>> addCheck,
         Action<StackPanel, string, double, double, double, Action<double>> addSlider)
@@ -222,19 +156,6 @@ public partial class MainWindow
         samplesBtn.ToolTipOpening += (_, _) => samplesBtn.ToolTip = "Saved so far: " + SampleRecorder.Summary();
         c.Children.Add(samplesBtn);
 
-        // Teach
-        _ovTeachBtn = new Button { Content = "Teach icon (3 s countdown)", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(14, 6, 14, 6) };
-        _ovTeachBtn.Click += (_, _) => StartTeachCountdown();
-        c.Children.Add(_ovTeachBtn);
-        _ovHint = new TextBlock { FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 4, 0, 8), TextWrapping = TextWrapping.Wrap };
-        UpdateOverlayHint();
-        c.Children.Add(_ovHint);
-
-        c.Children.Add(new TextBlock { Text = "Taught icons", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 0, 0, 4) });
-        _ovIconList = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
-        c.Children.Add(_ovIconList);
-        RefreshOverlayIconList();
-
         addSlider(c, "Match sensitivity (higher = stricter)", 0.55, 0.95, Math.Clamp(s.OverlayMatchScore, 0.55, 0.95), v =>
         {
             s.OverlayMatchScore = v;
@@ -245,46 +166,6 @@ public partial class MainWindow
         _ovStatus = new TextBlock { FontSize = 12, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) };
         c.Children.Add(_ovStatus);
         UpdateOverlayStatus();
-    }
-
-    void RefreshOverlayIconList()
-    {
-        if (_ovIconList == null || _ovStore == null) return;
-        _ovIconList.Children.Clear();
-        var icons = _ovStore.Snapshot();
-        if (icons.Length == 0)
-        {
-            _ovIconList.Children.Add(new TextBlock { Text = "None yet — teach at least one icon.", FontSize = 11.5, Foreground = (Brush)FindResource("Dim") });
-            return;
-        }
-        foreach (var icon in icons)
-        {
-            var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2), Width = 360, HorizontalAlignment = HorizontalAlignment.Left };
-            var del = new Button { Content = "✕", Padding = new Thickness(7, 1, 7, 1), ToolTip = "Delete this icon", VerticalAlignment = VerticalAlignment.Center };
-            var ic = icon;
-            del.Click += (_, _) => _ovStore.Remove(ic);
-            DockPanel.SetDock(del, Dock.Right);
-            row.Children.Add(del);
-            var img = new System.Windows.Controls.Image { Height = 32, Margin = new Thickness(0, 0, 10, 0), Stretch = Stretch.Uniform };
-            try
-            {
-                var bi = new BitmapImage();
-                bi.BeginInit();
-                bi.CacheOption = BitmapCacheOption.OnLoad;
-                bi.StreamSource = new MemoryStream(File.ReadAllBytes(PromptIconStore.PathOf(icon)));
-                bi.EndInit();
-                bi.Freeze();
-                img.Source = bi;
-            }
-            catch { }
-            row.Children.Add(img);
-            row.Children.Add(new TextBlock
-            {
-                Text = ControllerNames.ButtonName(icon.Target, _engine.ControllerType), FontWeight = FontWeights.SemiBold,
-                Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center
-            });
-            _ovIconList.Children.Add(row);
-        }
     }
 
     /// <summary>

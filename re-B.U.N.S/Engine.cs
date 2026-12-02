@@ -108,8 +108,6 @@ public sealed class Engine : IDisposable
     public string Error { get; private set; }
     public string ForegroundProcess { get; private set; } = "";
     public event Action StateChanged;
-    /// <summary>Raised (on the hook thread) when the teach hotkey is pressed while the engine is running.</summary>
-    public event Action TeachRequested;
     /// <summary>Physical-pixel bounds of the monitor the mouse was locked to (set by SetLocked(true)).</summary>
     public System.Drawing.Rectangle LockedMonitorBounds { get; private set; }
     public volatile Action<string> Capture;
@@ -183,7 +181,7 @@ public sealed class Engine : IDisposable
     }
 
     // Cached hotkey VK codes (0 = disabled)
-    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkLock, _hkStop, _hkTeach, _hkHold;
+    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkLock, _hkStop, _hkHold;
     volatile bool _stickHold; // stick-hold key is down: the mouse places the stick and it stays there
 
     // ---- Weapon wheel number keys: 1-8 = Loadout slot (hold the wheel button, push the stick toward the slot, release) ----
@@ -215,7 +213,6 @@ public sealed class Engine : IDisposable
         _hkLockWin = s.LockAlsoWindowsKey || _hkLock == 0x5B || _hkLock == 0x5C;
         _hkStop = HotkeyCode(s.HotkeyStop);
         _hkStopCtrlAlt = s.StopRequiresCtrlAlt;
-        _hkTeach = HotkeyCode(s.HotkeyTeach);
         var wk = s.WeaponWheelSlotKeys ?? AppSettings.DefaultWheelKeys();
         for (int i = 0; i < _hkWheel.Length; i++) _hkWheel[i] = i < wk.Length ? HotkeyCode(wk[i]) : 0;
         // Stick hold also accepts the middle / side mouse buttons (it's used together with the mouse)
@@ -467,19 +464,6 @@ public sealed class Engine : IDisposable
                 if (mode == UnlockMode.Hold) SetLocked(true);
             }
             return (IntPtr)1;
-        }
-
-        // Teach hotkey: capture a button-prompt icon for the overlay (works locked or unlocked while running)
-        int hkTeach = _hkTeach;
-        if (Running && hkTeach != 0 && code == hkTeach)
-        {
-            if (isDown)
-            {
-                bool first = !_swallowedDown[code];
-                _swallowedDown[code] = true;
-                if (first) { try { TeachRequested?.Invoke(); } catch { } }
-                return (IntPtr)1;
-            }
         }
 
         // Weapon wheel: top-row 1-8 pick a Loadout slot (takes priority over bindings on those keys)
