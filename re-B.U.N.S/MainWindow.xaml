@@ -76,13 +76,10 @@
                                     <TextBlock Text="CONTROL SCHEME" FontSize="18" FontWeight="ExtraBold" Foreground="White" Margin="0,0,0,6"/>
 
                                     <!-- Controller Layout Mode Switcher -->
-                                    <DockPanel Margin="0,0,0,10">
-                                        <TextBlock Text="CONTROLLER EMULATION" FontSize="11" FontWeight="ExtraBold" Foreground="{StaticResource Dim}" VerticalAlignment="Center"/>
-                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                            <Button x:Name="SchemeXboxBtn" Content="🎮 Xbox" Click="XboxToggle_Click" FontWeight="Bold" FontSize="11" Padding="7,3" Margin="0,0,4,0"/>
-                                            <Button x:Name="SchemePsBtn" Content="🎮 PlayStation" Click="PsToggle_Click" FontWeight="Bold" FontSize="11" Padding="7,3"/>
-                                        </StackPanel>
-                                    </DockPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                        <Button x:Name="SchemeXboxBtn" Content="🎮 Xbox" Click="XboxToggle_Click" FontWeight="Bold" FontSize="11" Padding="7,3" Margin="0,0,4,0"/>
+                                        <Button x:Name="SchemePsBtn" Content="🎮 PlayStation" Click="PsToggle_Click" FontWeight="Bold" FontSize="11" Padding="7,3"/>
+                                    </StackPanel>
 
                                     <!-- White Gradient Selector Box ("★ ReBuns   1 / 4   <  >") -->
                                     <Border Height="46" CornerRadius="2" Cursor="Hand" MouseLeftButtonDown="SchemeBox_Click">
