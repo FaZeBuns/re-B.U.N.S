@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -186,7 +186,6 @@ public partial class MainWindow : Window
         try
         {
             Title = Localization.T("AppTitle");
-            if (SettingsHeaderTitle != null) SettingsHeaderTitle.Text = Localization.T("Settings");
             if (UpdateBtn != null) UpdateBtn.Content = Localization.T("CheckUpdates");
             RefreshFooter();
             RefreshDriverBadge();
@@ -536,17 +535,6 @@ public partial class MainWindow : Window
             PsToggleBtn.BorderBrush = !isXbox ? new SolidColorBrush(Color.FromRgb(0x56, 0x9C, 0xD6)) : inactiveBorder;
             PsToggleBtn.Foreground = !isXbox ? Brushes.White : inactiveFg;
         }
-
-        if (SchemeXboxBtn != null && SchemePsBtn != null)
-        {
-            SchemeXboxBtn.Background = isXbox ? new SolidColorBrush(Color.FromRgb(0x10, 0x7C, 0x10)) : new SolidColorBrush(Color.FromRgb(0x2B, 0x16, 0x38));
-            SchemeXboxBtn.BorderBrush = isXbox ? new SolidColorBrush(Color.FromRgb(0x3D, 0xDC, 0x97)) : new SolidColorBrush(Color.FromRgb(0x5A, 0x33, 0x66));
-            SchemeXboxBtn.Foreground = isXbox ? Brushes.White : inactiveFg;
-
-            SchemePsBtn.Background = !isXbox ? new SolidColorBrush(Color.FromRgb(0x00, 0x37, 0x91)) : new SolidColorBrush(Color.FromRgb(0x2B, 0x16, 0x38));
-            SchemePsBtn.BorderBrush = !isXbox ? new SolidColorBrush(Color.FromRgb(0x56, 0x9C, 0xD6)) : new SolidColorBrush(Color.FromRgb(0x5A, 0x33, 0x66));
-            SchemePsBtn.Foreground = !isXbox ? Brushes.White : inactiveFg;
-        }
     }
 
     void OpenLayoutPicker_Click(object sender, RoutedEventArgs e) => ShowLayoutPickerDialog();
@@ -668,16 +656,40 @@ public partial class MainWindow : Window
 
     static readonly PadSpot[] Spots =
     {
-        new(PadTarget.LT, 465, 162, 16, "LT", true), new(PadTarget.RT, 615, 162, 16, "RT", true),
-        new(PadTarget.LB, 455, 192, 15, "LB", true), new(PadTarget.RB, 625, 192, 15, "RB", true),
-        new(PadTarget.Guide, 540, 218, 15, "❖"),
-        new(PadTarget.Back, 512, 250, 9, "⧉"), new(PadTarget.Start, 568, 250, 9, "≡"),
-        new(PadTarget.Y, 618, 226, 13, "Y"), new(PadTarget.X, 596, 248, 13, "X"),
-        new(PadTarget.B, 640, 248, 13, "B"), new(PadTarget.A, 618, 270, 13, "A"),
-        new(PadTarget.LS, 465, 250, 22, "L"), new(PadTarget.RS, 585, 312, 22, "R"),
-        new(PadTarget.DUp, 502, 294, 10, "▲"), new(PadTarget.DDown, 502, 330, 10, "▼"),
-        new(PadTarget.DLeft, 484, 312, 10, "◀"), new(PadTarget.DRight, 520, 312, 10, "▶"),
+        // positions measured on the GTA 6 controller art (pad_xbox.png drawn 360 wide at 360,185)
+        new(PadTarget.LT, 445, 145, 16, "LT", true), new(PadTarget.RT, 635, 145, 16, "RT", true),
+        new(PadTarget.LB, 435, 172, 15, "LB", true), new(PadTarget.RB, 645, 172, 15, "RB", true),
+        new(PadTarget.Guide, 540, 220, 13, "❖"),
+        new(PadTarget.Back, 515, 256, 8, "⧉"), new(PadTarget.Start, 565, 254, 8, "≡"),
+        new(PadTarget.Y, 630, 232, 12, "Y"), new(PadTarget.X, 607, 255, 12, "X"),
+        new(PadTarget.B, 653, 255, 12, "B"), new(PadTarget.A, 630, 279, 12, "A"),
+        new(PadTarget.LS, 449, 256, 21, "L"), new(PadTarget.RS, 585, 309, 21, "R"),
+        new(PadTarget.DUp, 494, 297, 8, "▲"), new(PadTarget.DDown, 494, 328, 8, "▼"),
+        new(PadTarget.DLeft, 479, 312, 8, "◀"), new(PadTarget.DRight, 510, 312, 8, "▶"),
     };
+
+    // PS5 DualSense: D-pad top-left, face buttons top-right, both sticks low and symmetric with the PS button
+    // between them, Create / Options beside the touchpad.
+    static readonly PadSpot[] PsSpots =
+    {
+        // positions measured on the GTA 6 controller art (pad_ps5.png drawn 360 wide at 360,185)
+        new(PadTarget.LT, 445, 145, 16, "L2", true), new(PadTarget.RT, 635, 145, 16, "R2", true),
+        new(PadTarget.LB, 435, 172, 15, "L1", true), new(PadTarget.RB, 645, 172, 15, "R1", true),
+        new(PadTarget.Back, 455, 215, 8, "⧉"), new(PadTarget.Start, 623, 214, 8, "≡"),
+        new(PadTarget.Guide, 540, 302, 9, "PS"),
+        new(PadTarget.Y, 650, 228, 12, "△"), new(PadTarget.X, 625, 255, 12, "□"),
+        new(PadTarget.B, 677, 255, 12, "○"), new(PadTarget.A, 650, 281, 12, "✕"),
+        new(PadTarget.DUp, 429, 234, 11, "▲"), new(PadTarget.DDown, 429, 275, 11, "▼"),
+        new(PadTarget.DLeft, 408, 255, 11, "◀"), new(PadTarget.DRight, 451, 255, 11, "▶"),
+        new(PadTarget.LS, 483, 303, 22, "L"), new(PadTarget.RS, 596, 303, 22, "R"),
+    };
+
+    // small PS5 buttons show an arrow / icon instead of a long name (SHARE, ✚↑ ...)
+    string SpotLabel(PadSpot s) => _controllerType == ControllerType.PlayStation && s.T is PadTarget.DUp or PadTarget.DDown or PadTarget.DLeft or PadTarget.DRight or PadTarget.Back or PadTarget.Start
+        ? s.Text : ControllerNames.Glyph(s.T, _controllerType);
+
+    PadSpot[] CurSpots => _controllerType == ControllerType.PlayStation ? PsSpots : Spots;
+    ControllerType? _padBuiltFor;
 
     void BuildPad()
     {
@@ -685,58 +697,8 @@ public partial class MainWindow : Window
         _shapes.Clear();
         _calloutRows.Clear();
 
-        // 1. Subtle Vice City Palm Tree Silhouettes in Bottom-Right (matching GTA 6 screenshots!)
-        try
-        {
-            DrawPalmSilhouette(720, 555, 360, -18);
-            DrawPalmSilhouette(855, 560, 310, 8);
-            DrawPalmSilhouette(975, 560, 345, -10);
-        }
-        catch { }
-
-        void DrawPalmSilhouette(double baseX, double baseY, double height, double tiltX)
-        {
-            try
-            {
-                var palmBrush = new SolidColorBrush(Color.FromArgb(48, 0x10, 0x05, 0x18));
-                double topX = baseX + tiltX, topY = baseY - height;
-                double cpX = baseX + tiltX * 0.4;
-                double cpY = baseY - height * 0.5;
-
-                // Use Invariant culture so numbers always format with '.' instead of ',' regardless of Windows regional settings
-                string trunkPath = FormattableString.Invariant($"M {baseX:0.#},{baseY:0.#} Q {cpX:0.#},{cpY:0.#} {topX:0.#},{topY:0.#}");
-                var trunk = new System.Windows.Shapes.Path
-                {
-                    Stroke = palmBrush,
-                    StrokeThickness = 11,
-                    Data = Geometry.Parse(trunkPath)
-                };
-                Pad.Children.Add(trunk);
-                string[] fronds =
-                {
-                    FormattableString.Invariant($"M {topX:0.#},{topY:0.#} Q {topX - 65:0.#},{topY - 30:0.#} {topX - 115:0.#},{topY + 25:0.#}"),
-                    FormattableString.Invariant($"M {topX:0.#},{topY:0.#} Q {topX - 55:0.#},{topY - 5:0.#}  {topX - 95:0.#},{topY + 60:0.#}"),
-                    FormattableString.Invariant($"M {topX:0.#},{topY:0.#} Q {topX - 35:0.#},{topY - 55:0.#} {topX - 75:0.#},{topY - 25:0.#}"),
-                    FormattableString.Invariant($"M {topX:0.#},{topY:0.#} Q {topX + 45:0.#},{topY - 50:0.#} {topX + 90:0.#},{topY - 15:0.#}"),
-                    FormattableString.Invariant($"M {topX:0.#},{topY:0.#} Q {topX + 65:0.#},{topY - 20:0.#} {topX + 115:0.#},{topY + 30:0.#}"),
-                    FormattableString.Invariant($"M {topX:0.#},{topY:0.#} Q {topX + 50:0.#},{topY + 5:0.#}  {topX + 85:0.#},{topY + 65:0.#}"),
-                };
-                foreach (var f in fronds)
-                {
-                    Pad.Children.Add(new System.Windows.Shapes.Path
-                    {
-                        Stroke = palmBrush,
-                        StrokeThickness = 7,
-                        StrokeEndLineCap = PenLineCap.Round,
-                        Data = Geometry.Parse(f)
-                    });
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Failed to draw decorative palm: {ex.Message}");
-            }
-        }
+        // 1. The GTA 6 controls-screen palms (same layer for both controllers)
+        Pad.Children.Add(PadImage("palms.png", 0, 0, 1080, 560));
 
         // 2. Top Center Header: "ON FOOT" + Vertical Pointer Line down to controller (centered at X = 540)
         _schematicHeaderText = new TextBlock
@@ -758,49 +720,21 @@ public partial class MainWindow : Window
             StrokeThickness = 1.6
         });
 
-        // 3. White Xbox Series Controller Body in Center (shifted +50px right so X center = 540)
-        var shadow = new System.Windows.Shapes.Path
-        {
-            Fill = new SolidColorBrush(Color.FromArgb(65, 0x00, 0x00, 0x00)),
-            Data = Geometry.Parse("M 470,185 L 610,185 C 655,185 685,205 698,255 C 715,320 728,395 704,424 C 685,445 658,425 636,388 " +
-                                  "C 622,366 605,358 580,358 L 500,358 C 475,358 458,366 444,388 C 422,425 395,445 376,424 " +
-                                  "C 352,395 365,320 382,255 C 395,205 425,185 470,185 Z")
-        };
-        Canvas.SetTop(shadow, 8);
-        Pad.Children.Add(shadow);
-
-        var body = new System.Windows.Shapes.Path
-        {
-            Fill = new LinearGradientBrush(Color.FromRgb(0xFB, 0xF9, 0xFD), Color.FromRgb(0xDD, 0xCE, 0xE8), 90),
-            Stroke = new SolidColorBrush(Color.FromRgb(0x1C, 0x14, 0x24)),
-            StrokeThickness = 2.5,
-            Data = Geometry.Parse("M 470,185 L 610,185 C 655,185 685,205 698,255 C 715,320 728,395 704,424 C 685,445 658,425 636,388 " +
-                                  "C 622,366 605,358 580,358 L 500,358 C 475,358 458,366 444,388 C 422,425 395,445 376,424 " +
-                                  "C 352,395 365,320 382,255 C 395,205 425,185 470,185 Z")
-        };
-        Pad.Children.Add(body);
-
-        // Dark D-Pad circular dish
-        var dpadDish = new Ellipse
-        {
-            Width = 58, Height = 58,
-            Fill = new SolidColorBrush(Color.FromRgb(0x28, 0x28, 0x32)),
-            Stroke = new SolidColorBrush(Color.FromRgb(0x45, 0x45, 0x55)),
-            StrokeThickness = 1.5
-        };
-        Canvas.SetLeft(dpadDish, 502 - 29);
-        Canvas.SetTop(dpadDish, 312 - 29);
-        Pad.Children.Add(dpadDish);
+        // 3. The GTA 6 controller art in the centre (360 wide, X centre = 540): Xbox Series or PS5 DualSense
+        bool ps = _controllerType == ControllerType.PlayStation;
+        _padBuiltFor = _controllerType;
+        Pad.Children.Add(PadImage(ps ? "pad_ps5.png" : "pad_xbox.png", 360, 185, 360, double.NaN));
 
         // Controller buttons on the white controller
         _spotTexts.Clear();
-        foreach (var s in Spots)
+        foreach (var s in CurSpots)
         {
             Shape sh = s.Rect
                 ? new Rectangle { Width = s.R * 2.5, Height = s.R * 1.2, RadiusX = 5, RadiusY = 5 }
                 : new Ellipse { Width = s.R * 2, Height = s.R * 2 };
-            sh.Fill = DarkBtnFill;
-            sh.Stroke = DefStroke;
+            // shoulder buttons are hidden in the art: dark badges. The rest sit invisibly over the drawn buttons.
+            sh.Fill = s.Rect ? DarkBtnFill : Brushes.Transparent;
+            sh.Stroke = s.Rect ? DefStroke : Brushes.Transparent;
             sh.StrokeThickness = 1.5;
             sh.Cursor = System.Windows.Input.Cursors.Hand;
             sh.Tag = s.T;
@@ -816,11 +750,12 @@ public partial class MainWindow : Window
 
             var tb = new TextBlock
             {
-                Text = ControllerNames.Glyph(s.T, _controllerType),
+                Text = SpotLabel(s),
                 FontWeight = FontWeights.ExtraBold,
                 FontSize = s.R >= 13 ? 11 : 8.5,
                 Foreground = Brushes.White,
-                IsHitTestVisible = false
+                IsHitTestVisible = false,
+                Visibility = s.Rect ? Visibility.Visible : Visibility.Collapsed
             };
             tb.Measure(new Size(100, 100));
             Canvas.SetLeft(tb, s.X - tb.DesiredSize.Width / 2);
@@ -843,6 +778,22 @@ public partial class MainWindow : Window
             BuildCalloutSlot(i, isLeft: false, x: 731, y: y, width: 345);
         }
     }
+
+    static Image PadImage(string file, double x, double y, double w, double h)
+    {
+        var img = new Image
+        {
+            Source = new System.Windows.Media.Imaging.BitmapImage(new Uri($"pack://application:,,,/Pad/{file}")),
+            Width = w, Stretch = Stretch.Uniform, IsHitTestVisible = false
+        };
+        if (!double.IsNaN(h)) img.Height = h;
+        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        Canvas.SetLeft(img, x);
+        Canvas.SetTop(img, y);
+        return img;
+    }
+
+    static readonly Brush PressedOverlay = new SolidColorBrush(Color.FromArgb(0x90, 0x3D, 0xDC, 0x97));
 
     void BuildCalloutSlot(int slotIdx, bool isLeft, double x, double y, double width)
     {
@@ -1366,6 +1317,8 @@ public partial class MainWindow : Window
 
     void RefreshPadLabels()
     {
+        // Xbox <-> PlayStation (button or profile switch): redraw the controller in the other shape
+        if (_padBuiltFor != null && _padBuiltFor != _controllerType) BuildPad();
         UpdateSchemeHeader();
 
         if (_schematicHeaderText != null)
@@ -1377,9 +1330,9 @@ public partial class MainWindow : Window
 
         foreach (var (t, tb) in _spotTexts)
         {
-            tb.Text = ControllerNames.Glyph(t, _controllerType);
+            var s = CurSpots.FirstOrDefault(x => x.T == t);
+            tb.Text = s != null ? SpotLabel(s) : ControllerNames.Glyph(t, _controllerType);
             tb.Measure(new Size(100, 100));
-            var s = Spots.FirstOrDefault(x => x.T == t);
             if (s != null) Canvas.SetLeft(tb, s.X - tb.DesiredSize.Width / 2);
         }
 
@@ -1389,7 +1342,10 @@ public partial class MainWindow : Window
             var spec = GetCalloutSpec(ui);
             if (spec == null) continue;
 
-            ui.GlyphText.Text = ControllerNames.Glyph(spec.Target, _controllerType);
+            // long PS names (SHARE / OPT) don't fit the round callout badge: use the button's icon
+            var badge = ControllerNames.Glyph(spec.Target, _controllerType);
+            if (badge.Length > 3) badge = CurSpots.FirstOrDefault(x => x.T == spec.Target)?.Text ?? badge;
+            ui.GlyphText.Text = badge;
             bool showHoldRing = false;
             string label;
 
@@ -1424,7 +1380,7 @@ public partial class MainWindow : Window
 
         foreach (var (t, sh) in _shapes)
         {
-            sh.Stroke = t == _sel ? SelStroke : DefStroke;
+            sh.Stroke = t == _sel ? SelStroke : sh is Rectangle ? DefStroke : Brushes.Transparent;
             sh.StrokeThickness = t == _sel ? 2.8 : 1.5;
         }
 
@@ -2106,16 +2062,17 @@ public partial class MainWindow : Window
         {
             bool on = s.Has(t)
                 || (t == PadTarget.LT && s.LT > 0) || (t == PadTarget.RT && s.RT > 0);
-            sh.Fill = on ? OnFill : DarkBtnFill;
+            sh.Fill = sh is Rectangle ? (on ? OnFill : DarkBtnFill) : (on ? PressedOverlay : Brushes.Transparent);
         }
 
         double lxN = s.LX / 32767.0, lyN = -s.LY / 32767.0;
         double rxN = s.RX / 32767.0, ryN = -s.RY / 32767.0;
 
-        Canvas.SetLeft(_padLsDot, 465 + lxN * 18 - 4);
-        Canvas.SetTop(_padLsDot, 250 + lyN * 18 - 4);
-        Canvas.SetLeft(_padRsDot, 585 + rxN * 18 - 4);
-        Canvas.SetTop(_padRsDot, 312 + ryN * 18 - 4);
+        var ls = CurSpots.First(x => x.T == PadTarget.LS); var rs = CurSpots.First(x => x.T == PadTarget.RS);
+        Canvas.SetLeft(_padLsDot, ls.X + lxN * 18 - 4);
+        Canvas.SetTop(_padLsDot, ls.Y + lyN * 18 - 4);
+        Canvas.SetLeft(_padRsDot, rs.X + rxN * 18 - 4);
+        Canvas.SetTop(_padRsDot, rs.Y + ryN * 18 - 4);
 
         Canvas.SetLeft(LsDot, 48 + lxN * 38 - 5);
         Canvas.SetTop(LsDot, 48 + lyN * 38 - 5);

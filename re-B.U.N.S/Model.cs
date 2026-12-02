@@ -189,11 +189,11 @@ public static class ControllerNames
     public static string FormatLabel(string label, ControllerType type)
     {
         if (string.IsNullOrEmpty(label) || type != ControllerType.PlayStation) return label;
-        return label
-            .Replace("LB", "L1")
-            .Replace("RB", "R1")
-            .Replace("LT", "L2")
-            .Replace("RT", "R2")
+        // whole words only: "PARTNER" / "DEFAULT" must not become "PAR2NER" / "DEFAUL2"
+        return System.Text.RegularExpressions.Regex.Replace(label, @"\b(LB|RB|LT|RT)\b", m => m.Value switch
+            {
+                "LB" => "L1", "RB" => "R1", "LT" => "L2", _ => "R2"
+            })
             .Replace("/ B)", "/ ○)")
             .Replace("/ A)", "/ ✕)")
             .Replace("/ X)", "/ □)")
