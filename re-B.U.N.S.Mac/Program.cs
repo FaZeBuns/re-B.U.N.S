@@ -61,6 +61,7 @@ public static class Program
     static int RunSelfTest()
     {
         Console.WriteLine("=== re-B.U.N.S macOS Native Self-Test ===");
+        MacAppSettings.ReadOnly = true; // never touch the real settings file from a test run
         Console.WriteLine($"OS: {RuntimeInformationText()}");
 
         // 1. Test all 4 GTA 6 presets & 18 Tap/Hold callout specs
@@ -153,6 +154,43 @@ public static class Program
             Console.WriteLine($"Screen capture: permission={perm}, displays={names.Count} [{string.Join("; ", names)}], capture={cap} ✓");
         }
 
+        // 10. Button prompt overlay: OpenCV loads, built-in icons install, and icons pasted into a 4K frame are found
+        string iconDir = Path.Combine(Path.GetTempPath(), "rebuns-selftest-icons-" + Environment.ProcessId);
+        PromptIconStore.DirOverride = iconDir;
+        try
+        {
+            var store = new PromptIconStore();
+            MacAppSettings.Instance.BundledIconsVersion = 0; // install into the temp folder regardless (settings are read-only here)
+            store.InstallBundled();
+            if (store.Count < 10) throw new Exception($"Expected the built-in prompt icons, got {store.Count}.");
+            using var frame = new OpenCvSharp.Mat(2160, 3840, OpenCvSharp.MatType.CV_8UC1, OpenCvSharp.Scalar.All(40));
+            var placed = new[] { (PadTarget.A, 900, 700), (PadTarget.Y, 2500, 1400), (PadTarget.LB, 1800, 300) };
+            foreach (var (t, x, y) in placed)
+            {
+                using var icon = OpenCvSharp.Cv2.ImRead(Path.Combine(iconDir, $"gta6menu_{t}.png"), OpenCvSharp.ImreadModes.Unchanged);
+                if (icon.Empty()) throw new Exception($"Built-in icon {t} missing.");
+                for (int iy = 0; iy < icon.Height; iy++)
+                    for (int ix = 0; ix < icon.Width; ix++)
+                    {
+                        var px = icon.At<OpenCvSharp.Vec4b>(iy, ix);
+                        double a = px.Item3 / 255.0, g = 0.114 * px.Item0 + 0.587 * px.Item1 + 0.299 * px.Item2;
+                        frame.Set(y + iy, x + ix, (byte)Math.Round(g * a + 40 * (1 - a)));
+                    }
+            }
+            using var pd = new PromptDetector(engine, store, _ => { });
+            var found = pd.ScanFrameForTest(frame);
+            Console.WriteLine($"Prompt overlay (OpenCV {OpenCvSharp.Cv2.GetVersionString()}): {store.Count} icons, found [{string.Join(", ", found)}] in a synthetic 4K frame");
+            foreach (var (t, _, _) in placed)
+                if (!found.Contains(t)) throw new Exception($"Prompt overlay did not find the {t} icon.");
+            if (found.Length > placed.Length) throw new Exception("Prompt overlay found icons that are not there.");
+            Console.WriteLine("Prompt overlay detection ✓");
+        }
+        finally
+        {
+            PromptIconStore.DirOverride = null;
+            try { Directory.Delete(iconDir, true); } catch { }
+        }
+
         engine.Stop();
         Console.WriteLine("=== ALL re-B.U.N.S macOS SELF-TESTS PASSED ✓ ===");
         return 0;
@@ -186,6 +224,11 @@ public class MacAppSettings
     public bool RecordScenarioSamples { get; set; } = false;
     public int DetectorDisplay { get; set; } = 0;           // index into the active display list (0 = main display)
 
+    // Experimental button prompt overlay (ported from Windows)
+    public bool OverlayEnabled { get; set; } = false;
+    public double OverlayMatchScore { get; set; } = 0.70;   // masked full-res score needed to show a label
+    public int BundledIconsVersion { get; set; }             // last built-in prompt-icon set installed
+
     static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "re-B.U.N.S", "settings.json");
@@ -203,8 +246,12 @@ public class MacAppSettings
         return new();
     }
 
+    /// <summary>Self-test: never write settings (on a Windows dev PC this path is the Windows app's settings file).</summary>
+    public static bool ReadOnly;
+
     public void Save()
     {
+        if (ReadOnly) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
@@ -235,6 +282,10 @@ public class MacMainWindow : Window
 {
     readonly MacEngine _engine = new();
     readonly MacVehicleDetector _detector;
+    readonly PromptIconStore _icons;
+    readonly PromptDetector _prompt;
+    readonly MacPromptOverlayWindow _ovWin;
+    readonly string _overlayError;
     readonly List<Profile> _profiles;
     Profile _cur;
     PadTarget _sel = PadTarget.DUp;
@@ -563,7 +614,16 @@ public class MacMainWindow : Window
 
         _engine.StateChanged += () => Dispatcher.UIThread.Post(UpdateStatus);
         _detector = new MacVehicleDetector(_engine);
-        Closed += (_, _) => { _detector.Dispose(); _engine.Dispose(); };
+        try
+        {
+            _icons = new PromptIconStore();
+            _icons.InstallBundled();
+            _ovWin = new MacPromptOverlayWindow(() => _cur);
+            _prompt = new PromptDetector(_engine, _icons, s => _ovWin.Post(s));
+            if (MacAppSettings.Instance.OverlayEnabled) _ovWin.Show();
+        }
+        catch (Exception ex) { PromptLog.Write("Button prompt overlay failed to start", ex); _overlayError = ex.Message; }
+        Closed += (_, _) => { _prompt?.Dispose(); _ovWin?.Close(); _detector.Dispose(); _engine.Dispose(); };
         RefreshSchematic();
         UpdateStatus();
 
@@ -962,6 +1022,27 @@ public class MacMainWindow : Window
         var detStatus = new TextBlock { Foreground = new SolidColorBrush(Color.Parse("#3DDC97")), FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap };
         sp.Children.Add(detStatus);
 
+        // Button prompt overlay
+        Head("BUTTON PROMPT OVERLAY");
+        Note("Shows your key on top of the game's controller prompts (A, ✕, LB, D-pad…) on the game display chosen above, and follows them as they move. Needs the Screen Recording permission; clicks pass through it. Uses the built-in prompt icons (teaching new icons is Windows-only for now).");
+        Check("Show my keys over button prompts", s.OverlayEnabled, v =>
+        {
+            s.OverlayEnabled = v;
+            if (_ovWin == null) return;
+            if (v) _ovWin.Show(); else _ovWin.Hide();
+        });
+        var scoreLbl = new TextBlock { Text = $"Match strictness: {s.OverlayMatchScore:0.00} (higher = fewer wrong labels, may miss some)", Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap };
+        var scoreSlider = new Slider { Minimum = 0.5, Maximum = 0.95, Value = s.OverlayMatchScore, Width = 260 };
+        scoreSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != RangeBase.ValueProperty) return;
+            s.OverlayMatchScore = Math.Round(scoreSlider.Value, 2);
+            scoreLbl.Text = $"Match strictness: {s.OverlayMatchScore:0.00} (higher = fewer wrong labels, may miss some)"; s.Save();
+        };
+        sp.Children.Add(scoreLbl); sp.Children.Add(scoreSlider);
+        var ovStatus = new TextBlock { Foreground = new SolidColorBrush(Color.Parse("#3DDC97")), FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap };
+        sp.Children.Add(ovStatus);
+
         // Weapon wheel
         Head("WEAPON WHEEL SLOT KEYS");
         Note("Press a slot key to pick that Loadout slot: re-B.U.N.S holds the wheel button and points the look stick at the slot (1 = top, then clockwise). These keys take priority over bindings on the same keys.");
@@ -1004,6 +1085,7 @@ public class MacMainWindow : Window
         t.Tick += (_, _) =>
         {
             detStatus.Text = $"Scenario: {_engine.CurrentScenario}   ·   Detector: {_detector.Status}";
+            ovStatus.Text = "Overlay: " + (_overlayError != null ? "failed to start: " + _overlayError : _prompt?.StatusText() ?? "unavailable");
             permBtn.Content = MacScreen.HasPermission() ? "✓ Screen Recording allowed" : "⚠ Allow Screen Recording";
         };
         t.Start();

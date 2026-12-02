@@ -76,34 +76,127 @@ public static class MacScreen
         return arr.ToArray();
     }
 
+    [DllImport(CG)] static extern CGRect CGDisplayBounds(uint display);
+    [DllImport(CG)] static extern IntPtr CGDisplayCopyDisplayMode(uint display);
+    [DllImport(CG)] static extern nuint CGDisplayModeGetPixelWidth(IntPtr mode);
+    [DllImport(CG)] static extern nuint CGDisplayModeGetPixelHeight(IntPtr mode);
+    [DllImport(CG)] static extern void CGDisplayModeRelease(IntPtr mode);
+    [DllImport(CG)] static extern IntPtr CGWindowListCreateImage(CGRect bounds, uint listOption, uint windowId, uint imageOption);
+    [DllImport(CG)] static extern IntPtr CGImageCreateWithImageInRect(IntPtr image, CGRect rect);
+
+    /// <summary>
+    /// Window number of our overlay window: captures take everything on screen BELOW it, so the detectors never see
+    /// our own labels (on Windows this is SetWindowDisplayAffinity). 0 = no overlay window.
+    /// </summary>
+    public static volatile uint ExcludeWindowId;
+
+    /// <summary>Display <paramref name="index"/>: CoreGraphics id, global bounds in points and pixels per point.</summary>
+    static bool Geometry(int index, out uint id, out CGRect pts, out double scale)
+    {
+        var ids = Displays();
+        id = ids[Math.Clamp(index, 0, ids.Length - 1)];
+        pts = CGDisplayBounds(id);
+        scale = 1;
+        if (pts.W < 1 || pts.H < 1) return false;
+        IntPtr mode = CGDisplayCopyDisplayMode(id);
+        if (mode != IntPtr.Zero)
+        {
+            double pw = CGDisplayModeGetPixelWidth(mode);
+            CGDisplayModeRelease(mode);
+            if (pw > 0) scale = pw / pts.W;
+        }
+        return true;
+    }
+
+    /// <summary>Size of display <paramref name="index"/> in pixels as (0, 0, w, h), and its pixels per point.</summary>
+    public static bool DisplayPixels(int index, out System.Drawing.Rectangle px, out double scale)
+    {
+        px = System.Drawing.Rectangle.Empty; scale = 1;
+        if (!OperatingSystem.IsMacOS()) return false;
+        try
+        {
+            if (!Geometry(index, out _, out var pts, out scale)) return false;
+            px = new System.Drawing.Rectangle(0, 0, (int)Math.Round(pts.W * scale), (int)Math.Round(pts.H * scale));
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Global position (points, top-left origin) of display <paramref name="index"/> and its pixels per point.</summary>
+    public static bool DisplayPoints(int index, out double x, out double y, out double w, out double h, out double scale)
+    {
+        x = y = w = h = 0; scale = 1;
+        if (!OperatingSystem.IsMacOS()) return false;
+        try
+        {
+            if (!Geometry(index, out _, out var pts, out scale)) return false;
+            x = pts.X; y = pts.Y; w = pts.W; h = pts.H;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Image of area <paramref name="px"/> (display pixels, null = whole display) of display <paramref name="index"/>, without our
+    /// overlay window. Caller releases. Falls back to a plain display grab where window-list capture is unavailable.
+    /// </summary>
+    static IntPtr Grab(int index, System.Drawing.Rectangle? px)
+    {
+        if (!Geometry(index, out uint id, out var pts, out double scale)) return IntPtr.Zero;
+        var area = px ?? new System.Drawing.Rectangle(0, 0, (int)Math.Round(pts.W * scale), (int)Math.Round(pts.H * scale));
+        var g = new CGRect { X = pts.X + area.X / scale, Y = pts.Y + area.Y / scale, W = area.Width / scale, H = area.Height / scale };
+        uint ex = ExcludeWindowId;
+        IntPtr img = IntPtr.Zero;
+        try { img = CGWindowListCreateImage(g, ex != 0 ? 4u /* OnScreenBelowWindow */ : 1u /* OnScreenOnly */, ex, 0); } catch { }
+        if (img != IntPtr.Zero) return img;
+        IntPtr full = CGDisplayCreateImage(id);
+        if (full == IntPtr.Zero || px == null) return full;
+        img = CGImageCreateWithImageInRect(full, new CGRect { X = area.X, Y = area.Y, W = area.Width, H = area.Height });
+        CGImageRelease(full);
+        return img;
+    }
+
+    static unsafe bool Draw(IntPtr img, IntPtr cs, byte[] buf, int w, int h)
+    {
+        fixed (byte* p = buf)
+        {
+            IntPtr ctx = CGBitmapContextCreate((IntPtr)p, (nuint)w, (nuint)h, 8, (nuint)(w * 4), cs, BgraInfo);
+            if (ctx == IntPtr.Zero) return false;
+            CGContextSetInterpolationQuality(ctx, 3 /* kCGInterpolationHigh */);
+            CGContextDrawImage(ctx, new CGRect { X = 0, Y = 0, W = w, H = h }, img);
+            CGContextRelease(ctx);
+        }
+        return true;
+    }
+
     /// <summary>
     /// Captures display <paramref name="index"/> and draws it, scaled, into each target BGRA buffer (w x h x 4 bytes).
     /// Returns false without permission or on failure.
     /// </summary>
-    public static unsafe bool Capture(int index, params (byte[] buf, int w, int h)[] targets)
+    public static bool Capture(int index, params (byte[] buf, int w, int h)[] targets)
     {
         if (!OperatingSystem.IsMacOS()) return false;
-        var ids = Displays();
-        uint id = ids[Math.Clamp(index, 0, ids.Length - 1)];
-        IntPtr img = CGDisplayCreateImage(id);
+        IntPtr img = Grab(index, null);
         if (img == IntPtr.Zero) return false;
         IntPtr cs = CGColorSpaceCreateDeviceRGB();
         try
         {
             if (CGImageGetWidth(img) < 64 || CGImageGetHeight(img) < 64) return false;
             foreach (var (buf, w, h) in targets)
-            {
-                fixed (byte* p = buf)
-                {
-                    IntPtr ctx = CGBitmapContextCreate((IntPtr)p, (nuint)w, (nuint)h, 8, (nuint)(w * 4), cs, BgraInfo);
-                    if (ctx == IntPtr.Zero) return false;
-                    CGContextSetInterpolationQuality(ctx, 3 /* kCGInterpolationHigh */);
-                    CGContextDrawImage(ctx, new CGRect { X = 0, Y = 0, W = w, H = h }, img);
-                    CGContextRelease(ctx);
-                }
-            }
+                if (!Draw(img, cs, buf, w, h)) return false;
             return true;
         }
+        finally { CGColorSpaceRelease(cs); CGImageRelease(img); }
+    }
+
+    /// <summary>Area <paramref name="px"/> (display pixels) at full resolution into <paramref name="buf"/> (w x h x 4 BGRA).</summary>
+    public static bool CaptureArea(int index, System.Drawing.Rectangle px, byte[] buf)
+    {
+        if (!OperatingSystem.IsMacOS() || px.Width <= 0 || px.Height <= 0) return false;
+        IntPtr img = Grab(index, px);
+        if (img == IntPtr.Zero) return false;
+        IntPtr cs = CGColorSpaceCreateDeviceRGB();
+        try { return Draw(img, cs, buf, px.Width, px.Height); }
         finally { CGColorSpaceRelease(cs); CGImageRelease(img); }
     }
 }

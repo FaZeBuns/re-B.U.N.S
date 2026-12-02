@@ -10,7 +10,9 @@ The app is not notarized: right-click → Open the first time. Grant **Accessibi
 - **Picture-based On Foot / Vehicles detector** — the same trained model as Windows (95% on unseen play) watches the screen ~5×/s and switches the scenario by itself. After **F** (enter / exit vehicle) it switches within about a second; otherwise it waits until it is very sure. Choose which display the game is on.
 - **Training sample recorder** — saves a screenshot a second into `~/.config/re-B.U.N.S/samples/<scenario>` (skips scenario changes and getting in / out) so Mac players can help train the model.
 - **Weapon wheel slot keys** — 1-8 (remappable) pick a Loadout slot: holds the wheel button and points the look stick at the slot only once the wheel is open (no camera turn). Adjustable hold time.
+- **Button prompt overlay** — your key drawn on top of the game's controller prompts (A, ✕, LB, D-pad, stick prompts…), following them as they move. Same icon matching as Windows (official OpenCvSharp macOS runtime), a click-through window above fullscreen apps, and captures that never see the overlay itself. Uses the built-in icons; adjustable match strictness.
 - **Backtick (`)** now works as the lock / unlock key on Mac too (it was never mapped before).
 
 ### Not on macOS (Windows only for now)
-- The button-prompt overlay (keyboard labels over on-screen prompts) — it needs window capture, a click-through overlay window and OpenCV template matching that don't have a macOS port yet.
+- Teaching new prompt icons (F9), stick hold, flick carry and auto Aiming on right-click.
+- Labels are simple text keycaps instead of the Windows keyboard / mouse icons.

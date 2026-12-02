@@ -104,7 +104,7 @@
 - Old, unreliable auto-switch methods (minimap / wanted-level reading, F toggle) and unused settings were removed — only the picture detector and your hotkeys switch scenarios now.
 
 ### 🍏 macOS (experimental, untested on a real Mac)
-The macOS app gets the features it can support, under the **🧪 Experimental** button: scenario hotkeys (`F1`–`F4`, hold `fn`), the picture-based On Foot / Vehicles detector with the F-key trigger (needs **Screen Recording** permission), the training sample recorder, and the weapon wheel slot keys. The button prompt overlay is Windows-only for now.
+The macOS app gets the new features under the **🧪 Experimental** button: scenario hotkeys (`F1`–`F4`, hold `fn`), the picture-based On Foot / Vehicles detector with the F-key trigger, the training sample recorder, the weapon wheel slot keys, and the button prompt overlay (same icon matching as Windows via the official OpenCvSharp macOS runtime, click-through window above fullscreen apps). The detector and overlay need the **Screen Recording** permission.
 
 | Feature | Windows | macOS |
 | :--- | :---: | :---: |
@@ -112,8 +112,11 @@ The macOS app gets the features it can support, under the **🧪 Experimental** 
 | Picture-based On Foot / Vehicles detector + F-key trigger | ✅ | 🧪 |
 | Training sample recorder | ✅ | 🧪 |
 | Weapon wheel slot keys | ✅ | 🧪 |
-| Button prompt overlay | ✅ | — |
+| Button prompt overlay | ✅ | 🧪 (built-in icons, text keycaps) |
+| Teach new prompt icons (`F9`) | ✅ | — |
 | Stick hold / flick carry / auto Aiming | ✅ | — |
+
+🧪 = experimental: builds and passes the automated macOS self-test, not yet tested by a player on a Mac.
 
 ---
 
