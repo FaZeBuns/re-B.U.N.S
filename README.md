@@ -94,10 +94,9 @@
 - Press **`1`–`8`** (remappable) to pick a Loadout wheel slot: re-B.U.N.S holds the wheel button and points the look stick at the slot (1 = top, then clockwise), then releases.
 - The stick only moves once the wheel is open, so the camera no longer jerks; the hold time is adjustable.
 
-### 🕹️ Stick Hold, Flicks & Aiming
+### 🕹️ Stick Hold & Flicks
 - **Stick hold (`Mouse 4`):** while held, the mouse moves the stick like your thumb and it stays put — for hotwiring (hold and move down) and the key cloner (hold and circle).
 - **Flick carry:** fast mouse flicks turn all the way instead of being cut short.
-- Optional **auto-switch to Aiming while holding right-click**.
 
 ### ⚙️ Remappable Hotkeys & Cleanup
 - Scenario (`F1`–`F4`), lock (`` ` `` / Windows key), emergency stop (`Ctrl + Alt + Backspace`), teach and stick-hold keys are all remappable from the hotkeys panel.
@@ -114,7 +113,8 @@ The macOS app gets the new features under the **🧪 Experimental** button: scen
 | Weapon wheel slot keys | ✅ | 🧪 |
 | Button prompt overlay | ✅ | 🧪 (built-in icons, text keycaps) |
 | Teach new prompt icons (`F9`) | ✅ | — |
-| Stick hold / flick carry / auto Aiming | ✅ | — |
+| Auto-switch to Aiming while holding right-click | ✅ | 🧪 |
+| Stick hold / flick carry | ✅ | — |
 
 🧪 = experimental: builds and passes the automated macOS self-test, not yet tested by a player on a Mac.
 

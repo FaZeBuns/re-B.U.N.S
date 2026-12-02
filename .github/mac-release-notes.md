@@ -11,8 +11,9 @@ The app is not notarized: right-click → Open the first time. Grant **Accessibi
 - **Training sample recorder** — saves a screenshot a second into `~/.config/re-B.U.N.S/samples/<scenario>` (skips scenario changes and getting in / out) so Mac players can help train the model.
 - **Weapon wheel slot keys** — 1-8 (remappable) pick a Loadout slot: holds the wheel button and points the look stick at the slot only once the wheel is open (no camera turn). Adjustable hold time.
 - **Button prompt overlay** — your key drawn on top of the game's controller prompts (A, ✕, LB, D-pad, stick prompts…), following them as they move. Same icon matching as Windows (official OpenCvSharp macOS runtime), a click-through window above fullscreen apps, and captures that never see the overlay itself. Uses the built-in icons; adjustable match strictness.
+- **Auto-switch to Aiming while holding right-click** (On Foot only, optional) — same as the Windows setting.
 - **Backtick (`)** now works as the lock / unlock key on Mac too (it was never mapped before).
 
 ### Not on macOS (Windows only for now)
-- Teaching new prompt icons (F9), stick hold, flick carry and auto Aiming on right-click.
+- Teaching new prompt icons (F9), stick hold and flick carry.
 - Labels are simple text keycaps instead of the Windows keyboard / mouse icons.

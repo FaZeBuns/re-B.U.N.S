@@ -212,6 +212,7 @@ public class MacAppSettings
     public string HotkeyVehicles { get; set; } = "F2";
     public string HotkeyMelee { get; set; } = "F3";
     public string HotkeyAiming { get; set; } = "F4";
+    public bool AutoSwitchAimOnRightClick { get; set; } = false;
 
     // Weapon wheel slot keys
     public bool WeaponWheelKeys { get; set; } = false;
@@ -998,6 +999,7 @@ public class MacMainWindow : Window
         sp.Children.Add(Row("Land / Water Vehicles", KeyButton(() => s.HotkeyVehicles, v => s.HotkeyVehicles = v)));
         sp.Children.Add(Row("Melee", KeyButton(() => s.HotkeyMelee, v => s.HotkeyMelee = v)));
         sp.Children.Add(Row("Aiming", KeyButton(() => s.HotkeyAiming, v => s.HotkeyAiming = v)));
+        Check("Auto-switch to Aiming while holding right-click (On Foot only)", s.AutoSwitchAimOnRightClick, v => s.AutoSwitchAimOnRightClick = v);
 
         // Vehicle detector
         Head("ON FOOT / VEHICLES DETECTOR (PICTURE BASED)");

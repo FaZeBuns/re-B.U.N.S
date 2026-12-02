@@ -512,6 +512,19 @@ public sealed class MacEngine : IDisposable
         }
 
         if (mCode is > 0 and < 0x100 && mDown.HasValue) _rawDown[mCode] = mDown.Value;
+
+        // Optional: holding right-click while On Foot switches to Aiming; releasing it goes back (the click still reaches its binding)
+        if (mCode == 2 && mDown == true && Active && MacAppSettings.Instance.AutoSwitchAimOnRightClick &&
+            string.Equals(CurrentScenario, ScenarioOnFoot, StringComparison.OrdinalIgnoreCase))
+        {
+            SetScenario("Aiming");
+            _aimSwitchedFromOnFoot = true;
+        }
+        else if (mCode == 2 && mDown == false && _aimSwitchedFromOnFoot)
+        {
+            _aimSwitchedFromOnFoot = false;
+            if (string.Equals(CurrentScenario, "Aiming", StringComparison.OrdinalIgnoreCase)) SetScenario(ScenarioOnFoot);
+        }
         if (mDown == true && mCode != 0 && Capture is { } mCap)
         {
             Capture = null;
@@ -541,9 +554,12 @@ public sealed class MacEngine : IDisposable
     long _lastMoveTick;
 
     /// <summary>Switch scenario (hotkeys, vehicle detector); thread-safe.</summary>
+    volatile bool _aimSwitchedFromOnFoot;
+
     public void SetScenario(string scenario)
     {
         if (string.Equals(CurrentScenario, scenario, StringComparison.OrdinalIgnoreCase)) return;
+        _aimSwitchedFromOnFoot = false;
         CurrentScenario = scenario;
         StateChanged?.Invoke();
     }
