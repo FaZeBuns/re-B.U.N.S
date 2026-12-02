@@ -733,7 +733,19 @@ public sealed class PromptDetector : IDisposable
             Place(tr, hit.Rect, stamp); SetSizes(tr, hit);
             _tracks.Add(tr); _claimed.Add(tr);
         }
+        // One label per spot: a different button's label still sitting where this scan found a button is stale
+        // (e.g. a frame misread as one button, then followed) - the newest scan verdict wins.
+        foreach (var hit in _kept)
+            _tracks.RemoveAll(t => t.Target != hit.Tpl.Icon.Target && !_claimed.Contains(t) && Overlaps(t.Rect, hit.Rect));
         _tracks.RemoveAll(t => now - t.Last > HoldMs);
+    }
+
+    /// <summary>Centres closer than half the smaller box: the same on-screen icon.</summary>
+    static bool Overlaps(Drw.Rectangle a, Drw.Rectangle b)
+    {
+        double dx = (a.X + a.Width / 2.0) - (b.X + b.Width / 2.0), dy = (a.Y + a.Height / 2.0) - (b.Y + b.Height / 2.0);
+        double lim = Math.Min(Math.Max(a.Width, a.Height), Math.Max(b.Width, b.Height)) * 0.6;
+        return dx * dx + dy * dy <= lim * lim;
     }
 
     // ---- Fast tracking: between full scans, re-find each shown icon in a small window around it ----
@@ -938,6 +950,7 @@ public sealed class PromptDetector : IDisposable
             bx = roi.X + (loc.X + sx + st.Img.Width / 2.0) / k;
             by = roi.Y + (loc.Y + sy + st.Img.Height / 2.0) / k;
         }
+        if (tr.Tpl != null && IsRDisc(tr.Tpl)) thrKeep = Math.Max(thrKeep, RDiscKeep);
         if (bestSt == null || bestScore < thrKeep) return; // not found: the label holds for HoldMs, the next full scan decides
         double kk = bestSt.FullRes ? 1.0 : ScanScale;
         int w = (int)Math.Round(bestSt.Img.Width / kk), h = (int)Math.Round(bestSt.Img.Height / kk);
@@ -1112,8 +1125,14 @@ public sealed class PromptDetector : IDisposable
             if (_per.Count == 0) continue;
             var top = _per.OrderByDescending(kv => kv.Value.S).First();
             double second = _per.Where(kv => kv.Key != top.Key).Select(kv => kv.Value.S).DefaultIfEmpty(0).Max();
-            double need = IsDpad(top.Value.T) ? Math.Max(thr, DpadMinScore) : thr;
+            double need = IsDpad(top.Value.T) ? Math.Max(thr, DpadMinScore) : IsRDisc(top.Value.T) ? Math.Max(thr, RDiscMinScore) : thr;
             if (!(top.Value.S >= need) || top.Value.S - second < WinMargin) continue;
+            if (IsRDisc(top.Value.T))
+            {
+                // must clearly beat every letter disc (B scores 0.72-0.75 against the plain R disc)
+                double other = _per.Where(kv => !IsRDiscTarget(kv.Key)).Select(kv => kv.Value.S).DefaultIfEmpty(0).Max();
+                if (top.Value.S - other < RDiscMargin) continue;
+            }
             // Tracking follows the icon at full resolution with the exact template size that won.
             var trackTpl = FullAt(top.Value.T, top.Value.Q);
             if (trackTpl == null) continue;
@@ -1129,6 +1148,12 @@ public sealed class PromptDetector : IDisposable
     const double DpadLevelGateRough = 45, DpadLevelGate = 30, DpadMinScore = 0.80;
 
     static bool IsDpad(Tpl t) => t.Icon.Target is PadTarget.DUp or PadTarget.DDown or PadTarget.DLeft or PadTarget.DRight;
+
+    // "R" disc prompts (hotwire: right stick down, key cloner: rotate) are a letter in a white disc, like B / A / X / Y.
+    // Measured: the plain R disc scores 0.67-0.75 on real B / A / X icons, the real icons score 0.9+.
+    const double RDiscMinScore = 0.82, RDiscMargin = 0.10, RDiscKeep = 0.88; // keep: B under heavy compression still reaches 0.83, real R discs 0.95+
+    static bool IsRDiscTarget(PadTarget t) => t is PadTarget.RStickDown or PadTarget.RStickRotate;
+    static bool IsRDisc(Tpl t) => IsRDiscTarget(t.Icon.Target);
 
     /// <summary>
     /// Mean |frame - template| over the icon's pixels (mask) with the template's top-left at (x, y); with
@@ -1284,7 +1309,7 @@ public sealed class PromptDetector : IDisposable
             for (int k = 0; k < MaxHitsPerTemplate; k++)
             {
                 Cv.Cv2.MinMaxLoc(t.Result, out double minV, out double maxV, out Cv.Point minL, out Cv.Point maxL);
-                if (!(maxV >= thr)) break;
+                if (!(maxV >= (IsRDisc(t) ? Math.Max(thr, RDiscMinScore) : thr))) break;
                 _hits.Add(new Hit(t,
                     new Drw.Rectangle((int)(maxL.X / ScanScale), (int)(maxL.Y / ScanScale), (int)(tpl.Width / ScanScale), (int)(tpl.Height / ScanScale)),
                     maxV, st));
