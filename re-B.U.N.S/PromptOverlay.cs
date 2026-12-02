@@ -1314,7 +1314,7 @@ public sealed class PromptDetector : IDisposable
     /// <summary>Normalized match (masked when the icon has transparency). Returns the best score and its location.</summary>
     static double BestMatch(Cv.Mat img, STpl st, Cv.Mat res, out Cv.Point loc)
     {
-        if (st.Mask != null) Cv.Cv2.MatchTemplate(img, st.Img, res, Cv.TemplateMatchModes.CCoeffNormed, st.Mask);
+        if (st.Mask != null) MaskedMatch(img, st.Img, st.Mask, res);
         else Cv.Cv2.MatchTemplate(img, st.Img, res, Cv.TemplateMatchModes.CCoeffNormed);
         if (st.Mask != null) SanitizeScores(res);
         Cv.Cv2.MinMaxLoc(res, out _, out double max, out _, out loc);
@@ -1326,6 +1326,30 @@ public sealed class PromptDetector : IDisposable
     {
         Cv.Cv2.PatchNaNs(res, 0);
         Cv.Cv2.Threshold(res, res, 1.0, 0, Cv.ThresholdTypes.TozeroInv); // > 1 (inf) -> 0
+    }
+
+    /// <summary>
+    /// Masked CCoeffNormed match. Works around an OpenCV 4.10 bug: when the result is exactly 1 column x 4 rows
+    /// (search area as wide as the template and 3 px taller) OpenCV mistakes a 4-value column for a Scalar and throws
+    /// "input arrays ... have different types" (offline: 2143 of 136080 calls, every one of them this shape; it was
+    /// the rare "Scan failed" in crash.log). That shape is matched as two overlapping 1x3 halves instead.
+    /// </summary>
+    static void MaskedMatch(Cv.Mat img, Cv.Mat tpl, Cv.Mat mask, Cv.Mat res)
+    {
+        if (img.Width - tpl.Width + 1 == 1 && img.Height - tpl.Height + 1 == 4)
+        {
+            using var top = new Cv.Mat(img, new Cv.Rect(0, 0, img.Width, img.Height - 1));
+            using var bottom = new Cv.Mat(img, new Cv.Rect(0, 1, img.Width, img.Height - 1));
+            using var rTop = new Cv.Mat();
+            using var rBottom = new Cv.Mat();
+            Cv.Cv2.MatchTemplate(top, tpl, rTop, Cv.TemplateMatchModes.CCoeffNormed, mask);       // positions 0..2
+            Cv.Cv2.MatchTemplate(bottom, tpl, rBottom, Cv.TemplateMatchModes.CCoeffNormed, mask); // positions 1..3
+            res.Create(4, 1, Cv.MatType.CV_32FC1);
+            for (int y = 0; y < 3; y++) res.Set(y, 0, rTop.At<float>(y, 0));
+            res.Set(3, 0, rBottom.At<float>(2, 0));
+            return;
+        }
+        Cv.Cv2.MatchTemplate(img, tpl, res, Cv.TemplateMatchModes.CCoeffNormed, mask);
     }
 
     static Cv.Mat ResizeMask(Cv.Mat mask, int w, int h)
