@@ -169,6 +169,7 @@ public partial class MainWindow
             AppSettings.Instance.OverlayTargetProcess = p.Exe;
             AppSettings.Instance.OverlayTargetTitle = p.Hint;
             AppSettings.Instance.Save();
+            UpdateCaptureVisibility();
         };
         refresh.Click += (_, _) => Fill();
         Fill();
@@ -177,7 +178,7 @@ public partial class MainWindow
         c.Children.Add(row);
         c.Children.Add(new TextBlock
         {
-            Text = "Playing in a browser (play.xbox.com)? Pick that browser window. The overlay then reads only that window, so other windows on top don't matter.",
+            Text = "Playing in a browser (play.xbox.com)? Pick that browser window. The overlay then reads only that window, so other windows on top don't matter, and Discord / OBS screen shares show the labels (share your Screen, not the browser window).",
             FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6)
         });
         var borderBtn = new Button
@@ -286,8 +287,19 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// Discord / OBS see the overlay whenever the detector reads the game window itself (window capture). With a
+    /// screen grab it must stay hidden from captures, or the detector would see its own labels covering the icons.
+    /// </summary>
+    void UpdateCaptureVisibility()
+    {
+        try { _ovWindow?.SetCaptureVisible(_ovDetector != null && _ovDetector.WindowCaptureActive); }
+        catch (Exception ex) { PromptLog.Write("Capture visibility change failed", ex); }
+    }
+
     void UpdateOverlayStatus()
     {
+        UpdateCaptureVisibility();
         if (_ovStatus == null || _ovDetector == null) return;
         try
         {
