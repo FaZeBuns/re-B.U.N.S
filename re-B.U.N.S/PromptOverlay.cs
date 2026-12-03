@@ -354,7 +354,7 @@ public sealed class PromptDetector : IDisposable
 {
     const double BrightThreshold = 187; // gray level (0-255) a prompt glyph must exceed to be a candidate
     const double KeepMargin = 0.08; // score margin that keeps an already-shown label alive
-    const int BudgetMs = 200, HoldMs = 450,  MaxHitsPerTemplate = 3, MaxCandidates = 150;
+    const int BudgetMs = 200, HoldMs = 450,  MaxHitsPerTemplate = 3, MaxCandidates = 100;
     const double ScanScale = 0.5;
     const int TrackIntervalMs = 16; // fast tracking of shown labels between full scans (~60/s)
     const int MaxTracked = 6, JumpFactor = 4; // a button's label may jump up to 4 icon-sizes between full scans
@@ -598,7 +598,7 @@ public sealed class PromptDetector : IDisposable
                 if (ms > 150 && Environment.TickCount64 - _lastScanSpikeLog > 2000)
                 {
                     _lastScanSpikeLog = Environment.TickCount64;
-                    PromptLog.Write(string.Create(CultureInfo.InvariantCulture, $"Slow scan: {ms:0} ms (capture {CaptureMs:0} · match {MatchMs:0}), {IconCount} icons"));
+                    PromptLog.Write(string.Create(CultureInfo.InvariantCulture, $"Slow scan: {ms:0} ms (capture {CaptureMs:0} · match {MatchMs:0} · picture check {HudMs:0}), {IconCount} icons"));
                 }
                 AvgScanMs = AvgScanMs == 0 ? ms : AvgScanMs * 0.9 + ms * 0.1;
                 _winScans++;
@@ -859,7 +859,6 @@ public sealed class PromptDetector : IDisposable
         long c0 = Stopwatch.GetTimestamp();
         if (_tplHeight != h) lock (_sync) BuildScaledTemplates(h);
         if (!CaptureFrame(r)) return;
-        CheckHud();
         Cv.Cv2.Resize(_gray, _small, new Cv.Size(), ScanScale, ScanScale, Cv.InterpolationFlags.Area);
         long c1 = Stopwatch.GetTimestamp();
 
@@ -881,7 +880,13 @@ public sealed class PromptDetector : IDisposable
             MergeHits(now, thr, c0);
             PublishIfChanged(r);
         }
+        // The vehicle / sample check (a neural-network pass, 30-100 ms now and then) runs AFTER the labels are published,
+        // so it never delays them.
+        long h0 = Stopwatch.GetTimestamp();
+        CheckHud();
+        HudMs = HudMs == 0 ? (Stopwatch.GetTimestamp() - h0) * 1000.0 / Stopwatch.Frequency : HudMs * 0.9 + (Stopwatch.GetTimestamp() - h0) * 1000.0 / Stopwatch.Frequency * 0.1;
     }
+    public double HudMs { get; private set; }
 
     static int Dist2(Drw.Rectangle a, Drw.Rectangle b)
     {
