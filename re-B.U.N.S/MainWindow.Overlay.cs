@@ -155,6 +155,16 @@ public partial class MainWindow
             _ovSaveTimer?.Start(); // debounce disk writes while dragging
         });
 
+        c = card("XBOX STREAM PICTURE");
+        addSlider(c, "Sharpening for the play.xbox window (0 = off; 0.3-0.5 is a good start)", 0, 1, Math.Clamp(s.StreamSharpen, 0, 1), v =>
+        {
+            s.StreamSharpen = v;
+            _ovSaveTimer?.Stop();
+            _ovSaveTimer?.Start();
+            _ = PlayWindow.Current?.ApplySharpenAsync();
+        });
+        c.Children.Add(Hint("Crisper edges on the stream's video. It can't add detail the stream's compression removed, and too much looks harsh. Use the Xbox window to judge it live."));
+
         UpdateOverlayStatus();
     }
 

@@ -89,6 +89,7 @@ public sealed class PlayWindow : Window
             Closed += (_, _) => boost.Stop();
             Perf.BoostChildren(Environment.ProcessId);
             _ = LogVideoSupportAsync();
+            _ = ApplySharpenAsync();
             var s = _web.CoreWebView2.Settings;
             s.AreBrowserAcceleratorKeysEnabled = false; // F5 / Ctrl+R / Ctrl+zoom must not reload or zoom the game
             s.IsStatusBarEnabled = false;
@@ -122,6 +123,31 @@ public sealed class PlayWindow : Window
             MonitorChanged?.Invoke();
         };
         _current = this;
+    }
+
+    string _sharpScriptId;
+    /// <summary>Sharpens the stream's video with a small convolution filter (strength from the settings, 0 = off). Also applied to pages loaded later.</summary>
+    public async System.Threading.Tasks.Task ApplySharpenAsync()
+    {
+        try
+        {
+            if (_web?.CoreWebView2 == null) return;
+            double a = Math.Clamp(AppSettings.Instance.StreamSharpen, 0, 1);
+            double k = a * 0.6; // centre 1+4k, four neighbours -k: brightness stays the same
+            string m = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"0 {-k:0.###} 0 {-k:0.###} {1 + 4 * k:0.###} {-k:0.###} 0 {-k:0.###} 0");
+            string js = "(function(){var on=" + (a > 0 ? "true" : "false") + ";function go(){" +
+                "var st=document.getElementById('rb-sharp-style'),sv=document.getElementById('rb-sharp-svg');" +
+                "if(!on){if(st)st.remove();if(sv)sv.remove();return;}" +
+                "if(!sv){sv=document.createElementNS('http://www.w3.org/2000/svg','svg');sv.id='rb-sharp-svg';sv.setAttribute('width','0');sv.setAttribute('height','0');sv.style.position='absolute';(document.body||document.documentElement).appendChild(sv);}" +
+                "sv.innerHTML='<filter id=\"rb-sharp\" color-interpolation-filters=\"sRGB\"><feConvolveMatrix order=\"3\" kernelMatrix=\"" + m + "\" preserveAlpha=\"true\"/></filter>';" +
+                "if(!st){st=document.createElement('style');st.id='rb-sharp-style';document.head.appendChild(st);}" +
+                "st.textContent='video{filter:url(#rb-sharp) !important}';}" +
+                "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',go);else go();})();";
+            if (_sharpScriptId != null) _web.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(_sharpScriptId);
+            _sharpScriptId = await _web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(js);
+            await _web.CoreWebView2.ExecuteScriptAsync(js);
+        }
+        catch (Exception ex) { PromptLog.Write("Could not apply the stream sharpening", ex); }
     }
 
     bool _newFailed;
