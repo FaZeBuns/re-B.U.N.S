@@ -478,7 +478,7 @@ public sealed class PromptDetector : IDisposable
             case OverlayState.Error: return $"Error: {_error} (see crash.log)";
             default:
                 return string.Create(CultureInfo.InvariantCulture,
-                    $"Scanning {_targetDesc}{(WindowCaptureActive ? " (window capture)" : "")}: {ScansPerSec:0.#} scans/s, {AvgScanMs:0.#} ms per scan (capture {CaptureMs:0.#} ms · match {MatchMs:0.#} ms), {IconCount} icons; labels follow in {FollowMs:0.#} ms, {LabelDelayMs:0.#} ms behind the picture");
+                    $"Scanning {_targetDesc}{(WindowCaptureActive ? " (window capture)" : "")}: {ScansPerSec:0.#} scans/s, {AvgScanMs:0.#} ms per scan (capture {CaptureMs:0.#} ms · match {MatchMs:0.#} ms), {IconCount} icons; labels follow in {FollowMs:0.#} ms, {LabelDelayMs:0.#} ms behind the picture, drawn {PromptOverlayWindow.ShownAgeMs:0.#} ms after it");
         }
     }
 
@@ -1127,7 +1127,7 @@ public sealed class PromptDetector : IDisposable
         {
             _lastSpikeLog = Environment.TickCount64;
             PromptLog.Write(string.Create(CultureInfo.InvariantCulture,
-                $"Lag spike: follow {fm:0.#} ms, frame {delay:0} ms old, {gap:0} ms since the last frame, {_trkRois.Count} labels, {(WindowCaptureActive ? "window capture" : "screen capture")}, scan {AvgScanMs:0} ms (capture {CaptureMs:0} · match {MatchMs:0}), GC {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}"));
+                $"Lag spike: follow {fm:0.#} ms, frame {delay:0} ms old, {gap:0} ms since the last frame, {_trkRois.Count} labels, {(WindowCaptureActive ? "window capture" : "screen capture")}, drawn {PromptOverlayWindow.ShownAgeMs:0} ms after capture, scan {AvgScanMs:0} ms (capture {CaptureMs:0} · match {MatchMs:0}), GC {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}"));
         }
     }
     long _lastFollowAt, _lastSpikeLog, _lastScanSpikeLog;
@@ -1670,6 +1670,7 @@ public sealed class PromptOverlayWindow : Window
         public PadTarget Target;
         public double X, Y, U, W, TX, TY, PX, PY, VX, VY, StampMs, PStampMs, HDip;
         public bool HasPrev;
+        public double SeenStamp;
     }
     readonly List<Motion> _motion = new();
 
@@ -1680,8 +1681,10 @@ public sealed class PromptOverlayWindow : Window
     // fed forward), so the label's speed changes smoothly instead of jumping at every new stream frame.
     // Simulated (60 fps stream, 144 Hz display, 0.35 px detection noise, pans / sways / stop-go / walking) against the
     // previous first-order glide: ~30% less frame-to-frame shake and ~20% less error vs the icon on screen.
-    const double SpringOmega = 0.13;  // 1/ms; higher = stiffer (tracks closer, shakes more)
-    const double LeadMs = 35;         // extrapolate along the measured velocity up to this long (hides tracking lag)
+    static double SpringOmega => Math.Clamp(AppSettings.Instance.LabelStiffness, 3, 60) / 100.0;  // 1/ms; higher = stiffer (tracks closer, shakes more)
+    static double LeadMs => Math.Clamp(AppSettings.Instance.LabelLeadMs, 0, 150);                    // extrapolate along the measured velocity up to this long (hides tracking lag)
+    /// <summary>Average age of the picture a label was measured on when it is first drawn (capture -> screen), ms.</summary>
+    public static double ShownAgeMs;
     const double BrakePx = 2, BrakeFactor = 0.3; // icon fell this far short of the prediction: it's stopping -> cut velocity
     const double SnapDip = 160;       // jumps larger than this snap instead of gliding
     Drw.Rectangle _placedRect;
@@ -1999,6 +2002,7 @@ public sealed class PromptOverlayWindow : Window
             // Extrapolate from the capture time to now (covers capture + processing + display latency), capped;
             // past the cap the target stops, so its velocity is no longer fed forward.
             double age = now - m.StampMs;
+            if (m.StampMs != m.SeenStamp) { m.SeenStamp = m.StampMs; if (age >= 0 && age < 500) ShownAgeMs = ShownAgeMs == 0 ? age : ShownAgeMs * 0.95 + age * 0.05; }
             bool lead = age >= 0 && age < LeadMs;
             double la = Math.Clamp(age, 0, LeadMs);
             double px = m.TX + m.VX * la, py = m.TY + m.VY * la;

@@ -45,6 +45,8 @@ public class AppSettings
     public bool OverlayEnabled { get; set; } = false;
     public string OverlayTargetProcess { get; set; } = ""; // "" = the screen the mouse is locked to
     public string OverlayTargetTitle { get; set; } = "";   // prefer the window of that app whose title contains this (e.g. "xbox")
+    public double LabelLeadMs { get; set; } = 35;      // how far ahead of the last picture the label aims (ms)
+    public double LabelStiffness { get; set; } = 13;   // spring stiffness x100: higher = tracks closer, shakes more
     public double StreamSharpen { get; set; } = 0; // 0 = off; 0..100 sharpening on the play.xbox video
     public bool HideStreamStatsStrip { get; set; } = false; // paint over the stream-stats strip at the top of the play.xbox window (only when its stats overlay is on)
     public bool AutoScenarioFromPicture { get; set; } = false; // switch On Foot <-> Vehicles with the image classifier (VehicleClassifier)

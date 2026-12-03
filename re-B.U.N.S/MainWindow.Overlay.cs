@@ -155,6 +155,20 @@ public partial class MainWindow
             _ovSaveTimer?.Start(); // debounce disk writes while dragging
         });
 
+        addSlider(c, "Label prediction (ms) - how far ahead of the picture the label aims; raise it if labels trail in fast turns", 0, 100, Math.Clamp(s.LabelLeadMs, 0, 100), v =>
+        {
+            s.LabelLeadMs = Math.Round(v);
+            _ovSaveTimer?.Stop();
+            _ovSaveTimer?.Start();
+        });
+        addSlider(c, "Label stiffness - higher = sticks closer to the icon but shakes more; lower = smoother but looser", 1, 60, Math.Clamp(s.LabelStiffness, 1, 60), v =>
+        {
+            s.LabelStiffness = Math.Round(v);
+            _ovSaveTimer?.Stop();
+            _ovSaveTimer?.Start();
+        });
+        c.Children.Add(Hint("Both apply live while you play. Defaults: prediction 35 ms, stiffness 13."));
+
         c = card("XBOX STREAM PICTURE");
         addSlider(c, "Sharpening for the play.xbox window (0 = off; 30-50 is a good start)", 0, 100, Math.Clamp(s.StreamSharpen, 0, 100), v =>
         {
