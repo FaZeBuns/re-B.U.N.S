@@ -43,6 +43,7 @@ sealed class DCompOverlay : IDisposable
     Drw.Rectangle _rect;
     public IntPtr Hwnd { get; private set; }
     public double Ppd { get; set; } = 1;
+    public int OriginX, OriginY;
 
     /// <summary>Creates the window and the GPU objects. Returns null (and logs why) when this machine can't do it.</summary>
     public static DCompOverlay TryCreate(Drw.Rectangle rect)
@@ -72,8 +73,10 @@ sealed class DCompOverlay : IDisposable
         OvNative.SetTopmostPx(Hwnd, rect);
     }
 
-    public void SetRect(Drw.Rectangle rect)
+    /// <summary>Window box on screen; (ox, oy) = where its corner is, in target-relative physical px.</summary>
+    public void SetRect(Drw.Rectangle rect, int ox, int oy)
     {
+        OriginX = ox; OriginY = oy;
         if (rect == _rect || Hwnd == IntPtr.Zero) return;
         _rect = rect;
         OvNative.SetTopmostPx(Hwnd, rect);
@@ -117,8 +120,8 @@ sealed class DCompOverlay : IDisposable
     {
         if (i >= _sprites.Count) return;
         var s = _sprites[i];
-        s.Visual.SetOffsetX((float)((cx - s.W / 2) * Ppd - 0)); // window origin == game window origin
-        s.Visual.SetOffsetY((float)((cy - s.H / 2) * Ppd));
+        s.Visual.SetOffsetX((float)((cx - s.W / 2) * Ppd - OriginX));
+        s.Visual.SetOffsetY((float)((cy - s.H / 2) * Ppd - OriginY));
     }
 
     public void Commit() { try { _dc?.Commit(); } catch { } }

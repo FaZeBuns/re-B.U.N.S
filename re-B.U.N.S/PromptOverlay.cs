@@ -1747,13 +1747,13 @@ public sealed class PromptOverlayWindow : Window
         }
         if (_dc == null)
         {
-            _dc = DCompOverlay.TryCreate(rect);
+            _dc = DCompOverlay.TryCreate(new Drw.Rectangle(rect.X, rect.Y, 1, 1));
             if (_dc == null) { _dcFailed = true; return false; }
             _dc.SetCaptureVisible(_captureVisible);
-            _layoutSig = null;
+            _layoutSig = null; _viewDip = Rect.Empty;
             PromptLog.Write("Low-latency overlay (DirectComposition) in use.");
         }
-        _dc.Ppd = ppd; _dc.SetRect(rect);
+        _dc.Ppd = ppd;
         return true;
     }
 
@@ -1891,7 +1891,7 @@ public sealed class PromptOverlayWindow : Window
         if (layoutSig == _layoutSig && sameOrder)
         {
             for (int i = 0; i < n; i++) Measure(_motion[i], s.Hits[i], k);
-            if (!dc) EnsureView(hwnd);
+            EnsureView(hwnd);
             StartAnimating();
             return;
         }
@@ -1922,7 +1922,7 @@ public sealed class PromptOverlayWindow : Window
         _motion.Clear(); _motion.AddRange(motions);
         if (dc)
         {
-            try { _dc.SetBadges(made); for (int i = 0; i < _motion.Count; i++) _dc.Place(i, _motion[i].X, _motion[i].Y); _dc.Commit(); }
+            try { _dc.SetBadges(made); EnsureView(hwnd); for (int i = 0; i < _motion.Count; i++) _dc.Place(i, _motion[i].X, _motion[i].Y); _dc.Commit(); }
             catch (Exception ex) { PromptLog.Write("Low-latency overlay failed; going back to the normal one", ex); _dcFailed = true; _dc.Dispose(); _dc = null; _layoutSig = null; }
         }
         if (_dc == null) EnsureView(hwnd);
@@ -1955,7 +1955,8 @@ public sealed class PromptOverlayWindow : Window
         if (x1 == _placedRect.Width) _viewDip.Width += 1e5;
         if (y1 == _placedRect.Height) _viewDip.Height += 1e5;
         _shift.X = -x0 * _k; _shift.Y = -y0 * _k;
-        OvNative.SetTopmostPx(hwnd, new Drw.Rectangle(_placedRect.X + x0, _placedRect.Y + y0, x1 - x0, y1 - y0));
+        var scr = new Drw.Rectangle(_placedRect.X + x0, _placedRect.Y + y0, x1 - x0, y1 - y0);
+        if (_dc != null) _dc.SetRect(scr, x0, y0); else OvNative.SetTopmostPx(hwnd, scr);
     }
 
     /// <summary>No labels: a 1 px window at the game window's corner (stays shown: re-showing a transparent window flashes).</summary>
@@ -1965,7 +1966,9 @@ public sealed class PromptOverlayWindow : Window
         _viewPx = new Drw.Rectangle(0, 0, 1, 1);
         _viewDip = Rect.Empty;
         _shift.X = 0; _shift.Y = 0;
-        OvNative.SetTopmostPx(hwnd, new Drw.Rectangle(_placedRect.X, _placedRect.Y, 1, 1));
+        var one = new Drw.Rectangle(_placedRect.X, _placedRect.Y, 1, 1);
+        if (_dc != null) _dc.SetRect(one, 0, 0);
+        if (_dc == null || OvNative.GetDpiForWindow(hwnd) > 0) OvNative.SetTopmostPx(hwnd, one);
     }
 
     /// <summary>Feeds one new icon measurement (centre, capture time) into a label's motion state.</summary>
@@ -2040,11 +2043,11 @@ public sealed class PromptOverlayWindow : Window
             double px = m.TX + m.VX * la, py = m.TY + m.VY * la;
             Spring(ref m.X, ref m.U, px, lead ? m.VX : 0, dt);
             Spring(ref m.Y, ref m.W, py, lead ? m.VY : 0, dt);
-            if (_dc != null) _dc.Place(i, m.X, m.Y);
-            else { var b = (FrameworkElement)_canvas.Children[i]; Canvas.SetLeft(b, m.X - b.Width / 2); Canvas.SetTop(b, m.Y - b.Height / 2); }
+            { var b = (FrameworkElement)_canvas.Children[i]; Canvas.SetLeft(b, m.X - b.Width / 2); Canvas.SetTop(b, m.Y - b.Height / 2); }
             if (Math.Abs(px - m.X) > 0.2 || Math.Abs(py - m.Y) > 0.2 || Math.Abs(m.U) + Math.Abs(m.W) > 0.002 || age < 150) moving = true;
         }
-        if (_dc != null) _dc.Commit(); else EnsureView(new WindowInteropHelper(this).Handle);
+        EnsureView(new WindowInteropHelper(this).Handle);
+        if (_dc != null) { for (int i = 0; i < _motion.Count; i++) _dc.Place(i, _motion[i].X, _motion[i].Y); _dc.Commit(); }
         if (!moving) StopAnimating(); // idle: no per-frame work while labels sit still
     }
 }
