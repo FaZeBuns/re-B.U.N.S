@@ -556,6 +556,7 @@ public sealed class PromptDetector : IDisposable
         var sw = Stopwatch.StartNew();
         while (!_stop)
         {
+            Perf.SampleThread("scan");
             try
             {
                 var st = Evaluate();
@@ -987,6 +988,7 @@ public sealed class PromptDetector : IDisposable
         long idleSince = 0;
         while (!_stop)
         {
+            Perf.SampleThread("follower");
             long t0 = sw.ElapsedTicks;
             bool active = false;
             try { active = FollowStep(); }

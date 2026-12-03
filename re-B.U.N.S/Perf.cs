@@ -23,10 +23,49 @@ static class Perf
     /// <summary>High priority (not Realtime: that can starve the mouse, keyboard and audio drivers and freeze the PC) and no power throttling.</summary>
     public static void Apply()
     {
+        StartAllocLog();
+        try { System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency; } catch { }
         try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.High; }
         catch (Exception ex) { PromptLog.Write("Could not raise the process priority", ex); }
         try { ExemptFromThrottling(Process.GetCurrentProcess().Handle); }
         catch (Exception ex) { PromptLog.Write("Could not turn off power throttling", ex); }
+    }
+
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> ThreadAlloc = new();
+    static readonly Dictionary<string, long> LastThreadAlloc = new();
+    static long _lastTotal, _lastPause;
+    static int _g0, _g1, _g2;
+    static System.Threading.Timer _allocTimer;
+
+    /// <summary>Called by a worker thread each loop: remembers how much that thread has allocated so far.</summary>
+    public static void SampleThread(string name) => ThreadAlloc[name] = GC.GetAllocatedBytesForCurrentThread();
+
+    /// <summary>Every 30 s writes how much memory the app allocated (per worker thread) and how long the garbage collector paused it.</summary>
+    static void StartAllocLog()
+    {
+        _lastTotal = GC.GetTotalAllocatedBytes(false); _lastPause = (long)GC.GetTotalPauseDuration().TotalMilliseconds;
+        _g0 = GC.CollectionCount(0); _g1 = GC.CollectionCount(1); _g2 = GC.CollectionCount(2);
+        _allocTimer = new System.Threading.Timer(_ =>
+        {
+            try
+            {
+                long total = GC.GetTotalAllocatedBytes(false), pause = (long)GC.GetTotalPauseDuration().TotalMilliseconds;
+                var sb = new System.Text.StringBuilder();
+                long named = 0;
+                foreach (var kv in ThreadAlloc)
+                {
+                    LastThreadAlloc.TryGetValue(kv.Key, out long prev);
+                    long d = kv.Value - prev; LastThreadAlloc[kv.Key] = kv.Value; named += d;
+                    sb.Append($", {kv.Key} {d / 1048576.0:0.0} MB");
+                }
+                int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
+                if (total - _lastTotal > 4 * 1048576)
+                    PromptLog.Write(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"Allocations in 30 s: {(total - _lastTotal) / 1048576.0:0.0} MB total{sb}, other threads {(total - _lastTotal - named) / 1048576.0:0.0} MB; GC {g0 - _g0}/{g1 - _g1}/{g2 - _g2}, paused {pause - _lastPause} ms"));
+                _lastTotal = total; _lastPause = pause; _g0 = g0; _g1 = g1; _g2 = g2;
+            }
+            catch { }
+        }, null, 30000, 30000);
     }
 
     /// <summary>Another process (the PS Remote Play window) gets the same treatment so its video doesn't hitch.</summary>
