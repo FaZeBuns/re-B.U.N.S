@@ -94,6 +94,9 @@ public sealed class PlayWindow : Window
             s.AreDefaultContextMenusEnabled = false;
             // the page's own "fullscreen" button: the window already is; just keep the video filling it
             _web.CoreWebView2.ContainsFullScreenElementChanged += (_, _) => { if (!IsFullscreen) SetFullscreen(true); };
+            // www.xbox.com/<locale>/play is the older client; the new one is on play.xbox.com and the old page usually
+            // forwards there by itself. When it doesn't, reload it (a few times) instead of staying on the old page.
+            _web.CoreWebView2.NavigationCompleted += (_, _) => _ = CheckOldPageAsync();
             // links that open new windows (sign-in pop-ups) stay in this window
             _web.CoreWebView2.NewWindowRequested += (_, a) => { a.Handled = true; _web.CoreWebView2.Navigate(a.Uri); };
         };
@@ -117,6 +120,32 @@ public sealed class PlayWindow : Window
             MonitorChanged?.Invoke();
         };
         _current = this;
+    }
+
+    int _oldReloads;
+    static bool IsOldEntryPage(string uri)
+    {
+        if (!Uri.TryCreate(uri, UriKind.Absolute, out var u) || !u.Host.Equals("www.xbox.com", StringComparison.OrdinalIgnoreCase)) return false;
+        var parts = u.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length == 1 && parts[0].Equals("play", StringComparison.OrdinalIgnoreCase)
+            || parts.Length == 2 && parts[1].Equals("play", StringComparison.OrdinalIgnoreCase) && parts[0].Length is 2 or 5;
+    }
+
+    async System.Threading.Tasks.Task CheckOldPageAsync()
+    {
+        try
+        {
+            if (!IsOldEntryPage(_web.CoreWebView2.Source)) { if (_web.CoreWebView2.Source.Contains("play.xbox.com")) _oldReloads = 0; return; }
+            await System.Threading.Tasks.Task.Delay(6000); // give the page its own chance to forward to the new client
+            if (_web.CoreWebView2 == null || !IsOldEntryPage(_web.CoreWebView2.Source)) return;
+            string text = "";
+            try { text = (await _web.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText.slice(0,400) : ''")).Replace("\n", " | "); } catch { }
+            if (_oldReloads >= 3) { PromptLog.Write("Still on the old Xbox play page after 3 reloads: " + text); return; }
+            _oldReloads++;
+            PromptLog.Write($"Old Xbox play page ({_web.CoreWebView2.Source}); reload {_oldReloads}. Page said: {text}");
+            _web.CoreWebView2.Navigate(Url);
+        }
+        catch { }
     }
 
     /// <summary>
