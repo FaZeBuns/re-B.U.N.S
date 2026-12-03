@@ -542,9 +542,68 @@ public partial class MainWindow : Window
         if (fresh)
         {
             // the mouse lock follows the play window's monitor while it is open
-            w.MonitorChanged += () => _engine.LockBoundsOverride = PlayWindow.Current?.MonitorBounds;
-            _engine.LockBoundsOverride = w.MonitorBounds;
+            w.MonitorChanged += UpdateLockMonitor;
+            UpdateLockMonitor();
         }
+    }
+
+    /// <summary>The mouse lock uses the play.xbox window's monitor, else the PS Remote Play window's, else the cursor's.</summary>
+    void UpdateLockMonitor() =>
+        _engine.LockBoundsOverride = PlayWindow.Current?.MonitorBounds ?? RemotePlay.MonitorBounds;
+
+    bool _remotePlayBusy, _remotePlayHooked;
+
+    async void PsRemotePlay_Click(object sender, RoutedEventArgs e)
+    {
+        if (_remotePlayBusy) return;
+        _remotePlayBusy = true;
+        try
+        {
+            var exe = RemotePlay.FindExe();
+            if (exe == null)
+            {
+                RemotePlay.Asset asset;
+                try { asset = await RemotePlay.LatestPortableAsync(); }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "Couldn't reach GitHub to get chiaki-ng: " + ex.Message, "PS Remote Play", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                var ok = MessageBox.Show(this,
+                    "PS Remote Play runs through chiaki-ng, a free, open-source PS5 / PS4 remote play app " +
+                    "(Sony's own app doesn't accept virtual controllers like re-B.U.N.S's).\n\n" +
+                    $"Download chiaki-ng {asset.Tag} ({asset.Size / 1048576.0:0} MB) from github.com/chiaki-ng/chiaki-ng and set it up now?\n\n" +
+                    "The download is checked against the checksum GitHub publishes for it before anything runs.",
+                    "Set up PS Remote Play", MessageBoxButton.YesNo, MessageBoxImage.Question);
+                if (ok != MessageBoxResult.Yes) return;
+
+                var win = new InstallProgressWindow($"Downloading {asset.Name}…") { Owner = this };
+                win.Show();
+                try
+                {
+                    var progress = new Progress<double>(v => win.Report(v, v >= 0.95 ? "Checking and unpacking…" : null));
+                    exe = await RemotePlay.InstallAsync(asset, progress, win.Cancel.Token);
+                }
+                catch (OperationCanceledException) { return; }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "chiaki-ng couldn't be set up: " + ex.Message, "PS Remote Play", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                finally { win.Close(); }
+                MessageBox.Show(this,
+                    "chiaki-ng is ready. The first time, sign in to PSN in chiaki-ng and register your PS5 (it walks you through it). " +
+                    "After that, ▶ PS REMOTE PLAY opens it fullscreen on your chosen monitor.",
+                    "PS Remote Play", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+
+            // PlayStation output: the virtual pad becomes a DualShock 4, so chiaki-ng sees PS buttons and the labels match
+            if (_controllerType != ControllerType.PlayStation) SetControllerType(ControllerType.PlayStation);
+            if (!_remotePlayHooked) { RemotePlay.Changed += UpdateLockMonitor; _remotePlayHooked = true; }
+            try { RemotePlay.Launch(exe, PlayWindow.SavedScreen()); }
+            catch (Exception ex) { MessageBox.Show(this, "chiaki-ng couldn't start: " + ex.Message, "PS Remote Play", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        }
+        finally { _remotePlayBusy = false; }
     }
 
     void PlayMonitor_Click(object sender, RoutedEventArgs e)
@@ -561,6 +620,7 @@ public partial class MainWindow : Window
                 AppSettings.Instance.PlayMonitorDevice = sc.DeviceName;
                 AppSettings.Instance.Save();
                 PlayWindow.Current?.MoveTo(sc); // an open window moves straight there
+                RemotePlay.MoveTo(sc);
             };
             menu.Items.Add(item);
         }
