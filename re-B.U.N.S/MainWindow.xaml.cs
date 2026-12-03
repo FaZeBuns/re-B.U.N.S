@@ -116,6 +116,7 @@ public partial class MainWindow : Window
                 ShowLayoutPickerDialog();
                 AppSettings.Instance.HasCompletedInitialSetup = true;
                 AppSettings.Instance.Save();
+                ShowQuickSetup();
             }
             if (AppSettings.Instance.AutoCheckUpdates)
                 await CheckForUpdatesAsync(silentIfUpToDate: true);
@@ -673,6 +674,15 @@ public partial class MainWindow : Window
     }
 
     void OpenLayoutPicker_Click(object sender, RoutedEventArgs e) => ShowLayoutPickerDialog();
+
+    void ShowQuickSetup()
+    {
+        var dlg = new QuickSetupWindow(_controllerType, AppSettings.Instance.OverlayEnabled, () => PlayXbox_Click(this, new RoutedEventArgs())) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        if (dlg.Controller != _controllerType) SetControllerType(dlg.Controller);
+        AppSettings.Instance.OverlayEnabled = dlg.ShowLabels;
+        AppSettings.Instance.Save();
+    }
 
     void ShowLayoutPickerDialog()
     {
@@ -2023,6 +2033,11 @@ public partial class MainWindow : Window
         Card(sp, "GUN FEEL", out var cg);
         cg.Children.Add(Label("Recoil compensation pulls the look stick down a little while you fire (right trigger held), in the Aiming and On Foot scenarios. 0 = off. Start around 5-10 and adjust to the gun you use most.", 4));
         AddSliderStep(cg, "Recoil compensation (% of full stick)", 0, 40, gs.RecoilPull, v => GsSet(() => gs.RecoilPull = v), 1);
+
+        Card(sp, "SETUP", out var cq);
+        var qsBtn = new Button { Content = "Run quick setup again…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 3, 10, 3) };
+        qsBtn.Click += (_, _) => ShowQuickSetup();
+        cq.Children.Add(qsBtn);
 
         // Binding check
         Card(sp, "BINDING CHECK", out var cb2);
