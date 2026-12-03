@@ -296,16 +296,27 @@ public class Profile
     /// <summary>Presets saved before this version get their bindings rebuilt; newer ones only get additions (3: Caps = Focus).</summary>
     const int RebuildBelowPresetVersion = 2;
 
-    /// <summary>One-time fixes already applied to this saved profile (1: vehicle Handbrake moved to A).</summary>
+    /// <summary>One-time fixes already applied to this saved profile (1: vehicle Handbrake moved to A; 2: L-Shift = Headlights while driving).</summary>
     public int FixLevel { get; set; }
-    public const int CurrentFixLevel = 1;
+    public const int CurrentFixLevel = 2;
+
+    /// <summary>The game's Headlights button while driving: X in Classic, B in the other schemes.</summary>
+    public static PadTarget HeadlightsButton(GtaLayoutId scheme) => scheme == GtaLayoutId.Classic ? PadTarget.X : PadTarget.B;
 
     /// <summary>Fixes binds that older versions set up wrong, only where the old default bind is still untouched
     /// (same key, scenario and note), so the user's own changes are kept.</summary>
     bool ApplyFixes()
     {
         if (FixLevel >= CurrentFixLevel) return false;
-        foreach (var b in Bindings.Where(b => b.Scenario == "Land / Water Vehicles"))
+        const string V = "Land / Water Vehicles";
+        if (FixLevel < 2 && !Bindings.Any(b => b.Scenario == V && InputNames.SameKey(b.Input, "LShiftKey")))
+        {
+            // L-Shift turns the headlights on / off while driving (it used to carry Run into the car)
+            var h = HeadlightsButton(SchemeId);
+            Bindings.Add(new Binding { Input = "LShiftKey", Target = h, Note = $"Headlights ({InputNames.ShortTarget(h)})", Scenario = V });
+        }
+        if (FixLevel < 1)
+        foreach (var b in Bindings.Where(b => b.Scenario == V))
         {
             // Space was put on the shoot button (RB / LB) as "Handbrake"; the game's handbrake is A
             if (InputNames.SameKey(b.Input, "Space") && b.Target != PadTarget.A && (b.Note ?? "").StartsWith("Handbrake (", StringComparison.OrdinalIgnoreCase))
@@ -702,12 +713,12 @@ public class Profile
                     dirty = true;
                 }
                 dirty |= p.AddFocusBindOnce(); // keeps the user's own edits: only adds Caps = Focus
-                dirty |= p.ApplyFixes();
                 if (p.LayoutId == GtaLayoutId.Custom && p.BaseLayout == GtaLayoutId.Custom && p.Bindings.Count > 0)
                 {
                     p.BaseLayout = p.GuessBaseLayout(); // custom profiles from before BaseLayout existed
                     dirty = true;
                 }
+                dirty |= p.ApplyFixes(); // after the scheme is known (Headlights differ in Classic)
                 // two files holding the same name (e.g. one copied or renamed in Explorer): keep both, tell them apart
                 if (list.Any(x => string.Equals(x.Name, p.Name, StringComparison.OrdinalIgnoreCase)))
                 {
@@ -809,6 +820,7 @@ public class Profile
             B("A",           PadTarget.LStickLeft,  "Steer Left (LS Left)", sc: "Land / Water Vehicles");
             B("D",           PadTarget.LStickRight, "Steer Right (LS Right)", sc: "Land / Water Vehicles");
             B("Space",       PadTarget.A,           "Handbrake (A)", sc: "Land / Water Vehicles");
+            B("LShiftKey",   PadTarget.B,           "Headlights (B)", sc: "Land / Water Vehicles");
             B("E",           PadTarget.LS,          "Horn / Siren (L3)", sc: "Land / Water Vehicles");
             B("Q",           PadTarget.DLeft,       "Next Radio Station", sc: "Land / Water Vehicles");
             // LT is the brake in a vehicle, so aiming can't live there (right-click used to brake the car).
@@ -946,6 +958,7 @@ public class Profile
             B("A", steerL, $"Steer Left ({n(steerL)})", sc: V);
             B("D", steerR, $"Steer Right ({n(steerR)})", sc: V);
             B("Space", PadTarget.A, "Handbrake (A)", sc: V);
+            B("LShiftKey", HeadlightsButton(id), $"Headlights ({n(HeadlightsButton(id))})", sc: V);
             B("E", horn, $"Horn ({n(horn)})", sc: V);
             B("F", PadTarget.Y, "Exit Vehicle (Y)", sc: V);
             B("C", lookBehind, $"Look Behind ({n(lookBehind)})", sc: V);
