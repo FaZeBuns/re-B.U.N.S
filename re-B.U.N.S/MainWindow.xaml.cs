@@ -1290,18 +1290,47 @@ public partial class MainWindow : Window
     }
 
     // ================= Refresh GTA 6 Controller Schematic & Inspector =================
+    static bool IsAllScenario(Binding b) => string.IsNullOrEmpty(b.Scenario) || b.Scenario.Equals("All", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The binds that work in the previewed scenario, by the engine's rule: a key bound in the scenario
+    /// replaces that key's "All Scenarios" bind.</summary>
+    List<Binding> ScenarioBinds()
+    {
+        if (_cur == null) return new();
+        var sc = _activeScenarioName ?? "On Foot";
+        var own = _cur.Bindings.Where(b => !IsAllScenario(b) && b.Scenario.Equals(sc, StringComparison.OrdinalIgnoreCase)).ToList();
+        var ownKeys = new HashSet<string>(own.Select(b => b.Input), StringComparer.OrdinalIgnoreCase);
+        return own.Concat(_cur.Bindings.Where(b => IsAllScenario(b) && !ownKeys.Contains(b.Input))).ToList();
+    }
+
+    static readonly PadTarget[] LStickDirs = { PadTarget.LStickUp, PadTarget.LStickLeft, PadTarget.LStickDown, PadTarget.LStickRight };
+    static readonly PadTarget[] RStickDirs = { PadTarget.RStickUp, PadTarget.RStickLeft, PadTarget.RStickDown, PadTarget.RStickRight };
+
+    /// <summary>The stick callouts (MOVE / LOOK) stand for all 4 directions of their stick.</summary>
+    static PadTarget[] CalloutTargets(PadTarget t) => t switch
+    {
+        PadTarget.LStickUp => LStickDirs,
+        PadTarget.RStickUp => RStickDirs,
+        _ => new[] { t }
+    };
+
+    bool MouseDrivesCallout(PadTarget t) =>
+        _cur != null && ((t == PadTarget.RStickUp && _cur.Mouse.Stick == MouseStick.Right) ||
+                         (t == PadTarget.LStickUp && _cur.Mouse.Stick == MouseStick.Left));
+
     string GetKeysSummaryForTarget(PadTarget t)
     {
         if (_cur == null) return "—";
-        if (t == PadTarget.LStickUp && _cur.LayoutId != GtaLayoutId.LeftHanded)
-            return "W A S D";
-        if (t == PadTarget.RStickUp && _cur.LayoutId == GtaLayoutId.LeftHanded)
-            return "W A S D";
-        if ((t == PadTarget.RStickUp && _cur.Mouse.Stick == MouseStick.Right) ||
-            (t == PadTarget.LStickUp && _cur.Mouse.Stick == MouseStick.Left))
-            return "Mouse";
+        var binds = ScenarioBinds();
+        var targets = CalloutTargets(t);
+        if (targets.Length == 4)
+        {
+            var dirKeys = targets.Select(d => binds.FirstOrDefault(b => b.Target == d)?.Input).ToArray();
+            if (dirKeys.SequenceEqual(new[] { "W", "A", "S", "D" })) return "W A S D";
+            if (MouseDrivesCallout(t)) return "Mouse";
+        }
 
-        var keys = _cur.Bindings.Where(b => b.Target == t).Select(b =>
+        var keys = binds.Where(b => targets.Contains(b.Target)).Select(b =>
         {
             string k = InputNames.Pretty(b.Input);
             return b.Activator switch
@@ -1311,8 +1340,48 @@ public partial class MainWindow : Window
                 KeyActivator.DoubleTap => $"{k}(2x)",
                 _ => k
             };
-        }).ToList();
+        }).Distinct().ToList();
         return keys.Count == 0 ? "—" : string.Join(" / ", keys.Take(3));
+    }
+
+    static readonly System.Text.RegularExpressions.Regex NoteButtonSuffix =
+        new(@"\s*\((?:LB|RB|LT|RT|LS|RS|L3|R3|A|B|X|Y|Back|Start|D-[^)]*|LS [^)]*|RS [^)]*|R-Stick|L-Stick)\b[^)]*\)\s*$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    static readonly System.Text.RegularExpressions.Regex StickDirWord =
+        new(@"\s+(?:Forward|Back|Backward|Left|Right|Up|Down)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>What a callout button does in the previewed scenario. On Foot keeps the game's own labels; the other
+    /// scenarios read the notes of the binds active there. Unbound = nothing on that button in this scenario.</summary>
+    (string Tap, string Hold, bool Unbound) CalloutLabels(CalloutSpec spec)
+    {
+        var binds = ScenarioBinds();
+        var targets = CalloutTargets(spec.Target);
+        bool bound = binds.Any(b => targets.Contains(b.Target)) || (targets.Length == 4 && MouseDrivesCallout(spec.Target));
+        if (string.Equals(_activeScenarioName, "On Foot", StringComparison.OrdinalIgnoreCase))
+            return (spec.TapLabel, spec.HoldLabel, !bound);
+        if (targets.Length == 4 && MouseDrivesCallout(spec.Target) && !binds.Any(b => targets.Contains(b.Target)))
+            return ("LOOK", null, false);
+
+        // this scenario's own binds first, and menu keys (Enter = Accept, Backspace = Cancel ...) last, so A reads RUN, not ACCEPT
+        static bool MenuKey(Binding b) => b.Input is "Return" or "Back" or "Escape" or "Oemcomma";
+        var notes = binds.Where(b => targets.Contains(b.Target) && !string.IsNullOrWhiteSpace(b.Note))
+            .OrderBy(b => IsAllScenario(b)).ThenBy(MenuKey)
+            .Select(b => b.Note.Trim()).ToList();
+        if (notes.Count == 0) return (bound ? spec.TapLabel : "NOT BOUND", null, !bound);
+
+        string note = notes[0];
+        string tap = note, hold = null;
+        var m = System.Text.RegularExpressions.Regex.Match(note, @"^Tap:\s*(.+?)\s*·\s*Hold:\s*(.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (m.Success) { tap = m.Groups[1].Value; hold = m.Groups[2].Value; }
+        string Clean(string s)
+        {
+            s = NoteButtonSuffix.Replace(s, "");
+            if (targets.Length == 4) s = StickDirWord.Replace(s, ""); // "Steer Left" -> "STEER"
+            return s.Trim().ToUpperInvariant();
+        }
+        tap = Clean(tap);
+        if (hold != null) hold = Clean(hold);
+        return (string.IsNullOrEmpty(tap) ? spec.TapLabel : tap, string.IsNullOrEmpty(hold) ? null : hold, false);
     }
 
     void RefreshPadLabels()
@@ -1348,6 +1417,9 @@ public partial class MainWindow : Window
             ui.GlyphText.Text = badge;
             bool showHoldRing = false;
             string label;
+            var (tapLabel, holdLabel, unbound) = CalloutLabels(spec);
+            spec = spec with { TapLabel = tapLabel, HoldLabel = holdLabel };
+            ui.RowBorder.Opacity = unbound ? 0.45 : 1.0;
 
             if (spec.HoldLabel == null)
             {
