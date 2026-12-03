@@ -65,7 +65,12 @@ public sealed class PlayWindow : Window
         _web = new WebView2
         {
             DefaultBackgroundColor = System.Drawing.Color.Black,
-            CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = UserDataFolder },
+            CreationProperties = new CoreWebView2CreationProperties
+            {
+                UserDataFolder = UserDataFolder,
+                // The stream must never be slowed because another window (the overlay, the main window) covers part of it
+                AdditionalBrowserArguments = "--disable-features=CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows --ignore-gpu-blocklist --enable-gpu-rasterization --enable-zero-copy --enable-accelerated-video-decode"
+            },
         };
         _web.CoreWebView2InitializationCompleted += (_, e) =>
         {
@@ -76,6 +81,12 @@ public sealed class PlayWindow : Window
                 Close();
                 return;
             }
+            var boost = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(8) }; // renderer / GPU / decoder processes appear lazily
+            boost.Tick += (_, _) => Perf.BoostChildren(Environment.ProcessId);
+            boost.Start();
+            Closed += (_, _) => boost.Stop();
+            Perf.BoostChildren(Environment.ProcessId);
+            _ = LogVideoSupportAsync();
             var s = _web.CoreWebView2.Settings;
             s.AreBrowserAcceleratorKeysEnabled = false; // F5 / Ctrl+R / Ctrl+zoom must not reload or zoom the game
             s.IsStatusBarEnabled = false;
@@ -106,6 +117,33 @@ public sealed class PlayWindow : Window
             MonitorChanged?.Invoke();
         };
         _current = this;
+    }
+
+    /// <summary>
+    /// Writes to crash.log whether this browser decodes the stream's codecs on the graphics card ("hardware") or on the
+    /// CPU ("software"), and whether the GPU draws the page. Software decoding is a common cause of stream stutter.
+    /// </summary>
+    async System.Threading.Tasks.Task LogVideoSupportAsync()
+    {
+        try
+        {
+            await System.Threading.Tasks.Task.Delay(2500); // let the page settle
+            const string js = @"(async()=>{const out={};const c={h264:'video/mp4; codecs=""avc1.640028""',h265:'video/mp4; codecs=""hev1.1.6.L120.B0""',vp9:'video/webm; codecs=""vp09.00.40.08""',av1:'video/mp4; codecs=""av01.0.08M.08""'};for(const k in c){try{const r=await navigator.mediaCapabilities.decodingInfo({type:'media-source',video:{contentType:c[k],width:1920,height:1080,bitrate:12000000,framerate:60}});out[k]=(r.supported?(r.powerEfficient?'hardware':'software'):'unsupported')+(r.smooth?'':' (not smooth)');}catch(e){out[k]='error';}}return JSON.stringify(out);})()";
+            string res = await _web.CoreWebView2.ExecuteScriptAsync(js);
+            string gpu = "";
+            try
+            {
+                string info = await _web.CoreWebView2.CallDevToolsProtocolMethodAsync("SystemInfo.getInfo", "{}");
+                using var doc = System.Text.Json.JsonDocument.Parse(info);
+                if (doc.RootElement.TryGetProperty("gpu", out var g) && g.TryGetProperty("featureStatus", out var fs))
+                    gpu = " | GPU: video_decode=" + (fs.TryGetProperty("video_decode", out var vd) ? vd.GetString() : "?") +
+                          ", gpu_compositing=" + (fs.TryGetProperty("gpu_compositing", out var gc) ? gc.GetString() : "?") +
+                          ", rasterization=" + (fs.TryGetProperty("rasterization", out var ra) ? ra.GetString() : "?");
+            }
+            catch { /* the page target has no SystemInfo domain on some runtimes: the codec check above still tells enough */ }
+            PromptLog.Write("Browser video decoding (1080p60): " + res.Trim('"').Replace("\\\"", "\"") + gpu);
+        }
+        catch (Exception ex) { PromptLog.Write("Could not check the browser's video decoding", ex); }
     }
 
     public void MoveTo(System.Windows.Forms.Screen screen)

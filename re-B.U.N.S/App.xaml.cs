@@ -44,6 +44,7 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        Perf.Apply();
         base.OnStartup(e);
     }
 

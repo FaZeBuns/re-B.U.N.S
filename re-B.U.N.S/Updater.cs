@@ -30,6 +30,7 @@ public class AppSettings
     public string HotkeyMelee { get; set; } = "F3";
     public string HotkeyAiming { get; set; } = "F4";
     public string HotkeyBicycle { get; set; } = "F5";
+    public string HotkeyAircraft { get; set; } = "F6";
     /// <summary>Monitor for the play.xbox window (Screen.DeviceName, e.g. \\.\DISPLAY2); empty = the main monitor.</summary>
     public string PlayMonitorDevice { get; set; } = "";
     public string HotkeyLock { get; set; } = "Oemtilde";
@@ -56,12 +57,12 @@ public class AppSettings
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool HotkeysAreDefault =>
-        HotkeyOnFoot == "F1" && HotkeyVehicles == "F2" && HotkeyMelee == "F3" && HotkeyAiming == "F4" && HotkeyBicycle == "F5" &&
+        HotkeyOnFoot == "F1" && HotkeyVehicles == "F2" && HotkeyMelee == "F3" && HotkeyAiming == "F4" && HotkeyBicycle == "F5" && HotkeyAircraft == "F6" &&
         HotkeyLock == "Oemtilde" && LockAlsoWindowsKey && HotkeyStop == "Back" && StopRequiresCtrlAlt && HotkeyStickHold == "Mouse4";
 
     public void ResetHotkeys()
     {
-        HotkeyOnFoot = "F1"; HotkeyVehicles = "F2"; HotkeyMelee = "F3"; HotkeyAiming = "F4"; HotkeyBicycle = "F5";
+        HotkeyOnFoot = "F1"; HotkeyVehicles = "F2"; HotkeyMelee = "F3"; HotkeyAiming = "F4"; HotkeyBicycle = "F5"; HotkeyAircraft = "F6";
         HotkeyLock = "Oemtilde"; LockAlsoWindowsKey = true; HotkeyStop = "Back"; StopRequiresCtrlAlt = true; HotkeyStickHold = "Mouse4";
         WeaponWheelSlotKeys = DefaultWheelKeys();
     }

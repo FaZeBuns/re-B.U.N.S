@@ -409,6 +409,16 @@ public sealed class PromptDetector : IDisposable
     readonly Action<PromptSnapshot> _publish;
     readonly Thread _thread;
     readonly ManualResetEventSlim _stopEvt = new(false);
+    // The follower lost a label: wake the scan thread now instead of waiting out the rest of its 200 ms slot
+    readonly AutoResetEvent _kick = new(false);
+    long _lastKick;
+    void KickScan()
+    {
+        long now = Environment.TickCount64;
+        if (now - _lastKick < 40) return; // a scan takes longer than this anyway: no storm of back-to-back scans
+        _lastKick = now;
+        try { _kick.Set(); } catch (ObjectDisposedException) { }
+    }
     volatile bool _stop, _reload = true;
     ControllerType _tplType; // icon family the loaded templates are for
 
@@ -440,6 +450,9 @@ public sealed class PromptDetector : IDisposable
     public double AvgScanMs { get; private set; }
     public double ScansPerSec { get; private set; }
     public double CaptureMs { get; private set; }
+    /// <summary>Label follower: time to re-find all labels in a frame, and age of the frame when the labels were published (status line).</summary>
+    public double FollowMs { get; private set; }
+    public double LabelDelayMs { get; private set; }
     public double MatchMs { get; private set; }
     public int IconCount => _store.Count;
 
@@ -447,10 +460,10 @@ public sealed class PromptDetector : IDisposable
     {
         _engine = engine; _store = store; _publish = publish;
         _store.Changed += () => _reload = true;
-        _thread = new Thread(Run) { IsBackground = true, Name = "re-B.U.N.S prompt detector", Priority = ThreadPriority.BelowNormal };
+        _thread = new Thread(Run) { IsBackground = true, Name = "re-B.U.N.S prompt detector", Priority = ThreadPriority.AboveNormal };
         _thread.Start();
         // Following shown labels runs on its own thread so full scans (30-80 ms) never pause it.
-        _followThread = new Thread(FollowLoop) { IsBackground = true, Name = "re-B.U.N.S prompt follower", Priority = ThreadPriority.Normal };
+        _followThread = new Thread(FollowLoop) { IsBackground = true, Name = "re-B.U.N.S prompt follower", Priority = ThreadPriority.Highest };
         _followThread.Start();
     }
 
@@ -465,7 +478,7 @@ public sealed class PromptDetector : IDisposable
             case OverlayState.Error: return $"Error: {_error} (see crash.log)";
             default:
                 return string.Create(CultureInfo.InvariantCulture,
-                    $"Scanning {_targetDesc}{(WindowCaptureActive ? " (window capture)" : "")}: {ScansPerSec:0.#} scans/s, {AvgScanMs:0.#} ms per scan (capture {CaptureMs:0.#} ms · match {MatchMs:0.#} ms), {IconCount} icons");
+                    $"Scanning {_targetDesc}{(WindowCaptureActive ? " (window capture)" : "")}: {ScansPerSec:0.#} scans/s, {AvgScanMs:0.#} ms per scan (capture {CaptureMs:0.#} ms · match {MatchMs:0.#} ms), {IconCount} icons; labels follow in {FollowMs:0.#} ms, {LabelDelayMs:0.#} ms behind the picture");
         }
     }
 
@@ -581,6 +594,11 @@ public sealed class PromptDetector : IDisposable
                 State = OverlayState.Scanning;
 
                 double ms = (sw.ElapsedTicks - t0) * 1000.0 / Stopwatch.Frequency;
+                if (ms > 150 && Environment.TickCount64 - _lastScanSpikeLog > 2000)
+                {
+                    _lastScanSpikeLog = Environment.TickCount64;
+                    PromptLog.Write(string.Create(CultureInfo.InvariantCulture, $"Slow scan: {ms:0} ms (capture {CaptureMs:0} · match {MatchMs:0}), {IconCount} icons"));
+                }
                 AvgScanMs = AvgScanMs == 0 ? ms : AvgScanMs * 0.9 + ms * 0.1;
                 _winScans++;
                 long el = Environment.TickCount64 - _winStart;
@@ -591,7 +609,7 @@ public sealed class PromptDetector : IDisposable
                 }
                 long nextFull = t0 + (long)((BudgetMs) * Stopwatch.Frequency / 1000.0);
                 long rest = (nextFull - sw.ElapsedTicks) * 1000 / Stopwatch.Frequency;
-                if (rest > 0) _stopEvt.Wait((int)rest);
+                if (rest > 0) WaitHandle.WaitAny(new[] { _stopEvt.WaitHandle, (WaitHandle)_kick }, (int)rest);
             }
             catch (Exception ex)
             {
@@ -1081,6 +1099,7 @@ public sealed class PromptDetector : IDisposable
     {
         if (_target != r || State != OverlayState.Scanning) return; // target changed while capturing: re-plan next step
         long now = Environment.TickCount64;
+        long f0 = Stopwatch.GetTimestamp();
         foreach (var (tr, roi) in _trkRois)
         {
             if (!_tracks.Contains(tr)) continue; // dropped by a full scan meanwhile
@@ -1089,7 +1108,21 @@ public sealed class PromptDetector : IDisposable
         }
         Prune(now);
         PublishIfChanged(r);
+        long f1 = Stopwatch.GetTimestamp();
+        double fm = (f1 - f0) * 1000.0 / Stopwatch.Frequency, delay = (f1 - stamp) * 1000.0 / Stopwatch.Frequency;
+        FollowMs = FollowMs == 0 ? fm : FollowMs * 0.95 + fm * 0.05;
+        if (delay >= 0 && delay < 1000) LabelDelayMs = LabelDelayMs == 0 ? delay : LabelDelayMs * 0.95 + delay * 0.05;
+        // Lag that comes and goes: write each spike to crash.log (at most one line every 2 s) so it can be read afterwards
+        double gap = _lastFollowAt == 0 ? 0 : (f0 - _lastFollowAt) * 1000.0 / Stopwatch.Frequency;
+        _lastFollowAt = f1;
+        if ((fm > 12 || delay > 60 || gap > 120) && Environment.TickCount64 - _lastSpikeLog > 2000)
+        {
+            _lastSpikeLog = Environment.TickCount64;
+            PromptLog.Write(string.Create(CultureInfo.InvariantCulture,
+                $"Lag spike: follow {fm:0.#} ms, frame {delay:0} ms old, {gap:0} ms since the last frame, {_trkRois.Count} labels, {(WindowCaptureActive ? "window capture" : "screen capture")}, scan {AvgScanMs:0} ms (capture {CaptureMs:0} · match {MatchMs:0}), GC {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)}"));
+        }
     }
+    long _lastFollowAt, _lastSpikeLog, _lastScanSpikeLog;
 
     /// <summary>DXGI duplication of the monitor holding the whole target (null = use GDI). Follow thread only.</summary>
     DesktopDup DupFor(Drw.Rectangle target)
@@ -1160,7 +1193,7 @@ public sealed class PromptDetector : IDisposable
             by = roi.Y + (loc.Y + sy + st.Img.Height / 2.0) / k;
         }
         if (tr.Tpl != null && IsRDisc(tr.Tpl)) thrKeep = Math.Max(thrKeep, RDiscKeep);
-        if (bestSt == null || bestScore < thrKeep) { if (tr.FailSince == 0) tr.FailSince = now; return; } // not found: see Prune
+        if (bestSt == null || bestScore < thrKeep) { if (tr.FailSince == 0) { tr.FailSince = now; KickScan(); } return; } // not found: see Prune
         double kk = bestSt.FullRes ? 1.0 : ScanScale;
         int w = (int)Math.Round(bestSt.Img.Width / kk), h = (int)Math.Round(bestSt.Img.Height / kk);
         tr.S = bestSt;

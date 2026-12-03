@@ -144,6 +144,7 @@ public static class RemotePlay
         if (_proc == null || _proc.HasExited)
         {
             _proc = Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false });
+            Perf.Boost(_proc);
             _hwnd = IntPtr.Zero;
         }
         _watch ??= new DispatcherTimer(TimeSpan.FromMilliseconds(500), DispatcherPriority.Background, (_, _) => Tick(), Dispatcher.CurrentDispatcher);

@@ -296,9 +296,9 @@ public class Profile
     /// <summary>Presets saved before this version get their bindings rebuilt; newer ones only get additions (3: Caps = Focus).</summary>
     const int RebuildBelowPresetVersion = 2;
 
-    /// <summary>One-time fixes already applied to this saved profile (1: vehicle Handbrake moved to A; 2: L-Shift = Headlights while driving; 3: Bicycle binds).</summary>
+    /// <summary>One-time fixes already applied to this saved profile (1: vehicle Handbrake moved to A; 2: L-Shift = Headlights while driving; 3: Bicycle binds; 4: Aircraft binds).</summary>
     public int FixLevel { get; set; }
-    public const int CurrentFixLevel = 3;
+    public const int CurrentFixLevel = 4;
 
     /// <summary>Riding a bike, per game scheme (bicycle controls: Default RT pedal / LT brake / B bunnyhop / A sprint / L3 bell;
     /// Classic A pedal+sprint / RT front brake / LT rear brake / X bunnyhop; Left-Handed mirrors and swaps Bell (A) with
@@ -331,6 +331,36 @@ public class Profile
         return list;
     }
 
+    /// <summary>Flying a helicopter or plane. The left stick pitches and rolls (leaning forward flies forward), the triggers climb
+    /// and descend, X / B yaw. Left-Handed mirrors the sticks, triggers and bumpers. W/S/A/D pitch and roll, Space climbs,
+    /// Ctrl descends, Q / E yaw, G undercarriage, L-Click shoots, F exits.</summary>
+    public static List<Binding> AircraftBinds(GtaLayoutId scheme)
+    {
+        const string Ac = "Aircraft";
+        var list = new List<Binding>();
+        void B(string k, PadTarget t, string n) => list.Add(new Binding { Input = k, Target = t, Note = n, Scenario = Ac });
+        string N(PadTarget t) => InputNames.ShortTarget(t);
+        bool lh = scheme == GtaLayoutId.LeftHanded;
+        var up = lh ? PadTarget.LT : PadTarget.RT;
+        var down = lh ? PadTarget.RT : PadTarget.LT;
+        var shoot = lh ? PadTarget.LB : PadTarget.RB;
+        var gear = lh ? PadTarget.RS : PadTarget.LS;
+        var look = lh ? PadTarget.LS : PadTarget.RS;
+        B("W", lh ? PadTarget.RStickUp : PadTarget.LStickUp, "Pitch Forward / Fly Forward");
+        B("S", lh ? PadTarget.RStickDown : PadTarget.LStickDown, "Pitch Back / Slow Down");
+        B("A", lh ? PadTarget.RStickLeft : PadTarget.LStickLeft, "Roll Left");
+        B("D", lh ? PadTarget.RStickRight : PadTarget.LStickRight, "Roll Right");
+        B("Space", up, $"Climb / Throttle Up ({N(up)})");
+        B("LControlKey", down, $"Descend / Throttle Down ({N(down)})");
+        B("Q", PadTarget.X, "Yaw Left (X)");
+        B("E", PadTarget.B, "Yaw Right (B)");
+        B("G", gear, $"Undercarriage ({N(gear)})");
+        B("Mouse1", shoot, $"Shoot ({N(shoot)})");
+        B("F", PadTarget.Y, "Exit Vehicle (Y)");
+        B("C", look, $"Look Behind ({N(look)})");
+        return list;
+    }
+
     /// <summary>The game's Headlights button while driving: X in Classic, B in the other schemes.</summary>
     public static PadTarget HeadlightsButton(GtaLayoutId scheme) => scheme == GtaLayoutId.Classic ? PadTarget.X : PadTarget.B;
 
@@ -349,6 +379,9 @@ public class Profile
         // 3: bike controls (before, a bike used the On Foot or car binds, which press the wrong buttons on a bike)
         if (FixLevel < 3 && !Bindings.Any(b => b.Scenario == "Bicycle"))
             Bindings.AddRange(BicycleBinds(SchemeId));
+        // 4: flight controls (before, a helicopter or plane used the car binds)
+        if (FixLevel < 4 && !Bindings.Any(b => b.Scenario == "Aircraft"))
+            Bindings.AddRange(AircraftBinds(SchemeId));
         if (FixLevel < 1)
         foreach (var b in Bindings.Where(b => b.Scenario == V))
         {
@@ -881,6 +914,7 @@ public class Profile
             B("Q",           PadTarget.LB,          "Cover / Peek (LB)", sc: "Aiming");
             B("Space",       PadTarget.A,           "Combat Roll (A)", sc: "Aiming");
 
+            p.Bindings.AddRange(AircraftBinds(GtaLayoutId.Default));
             p.Bindings.AddRange(BicycleBinds(GtaLayoutId.Default)); // the preset plays on the game's Default scheme
             return p;
         }
@@ -979,6 +1013,7 @@ public class Profile
                 AddVehicle(PadTarget.LT, PadTarget.RT, PadTarget.RStickLeft, PadTarget.RStickRight, PadTarget.LB, PadTarget.RB, PadTarget.RS, PadTarget.LS);
                 break;
         }
+        p.Bindings.AddRange(AircraftBinds(id));
         p.Bindings.AddRange(BicycleBinds(id));
         return p;
 
