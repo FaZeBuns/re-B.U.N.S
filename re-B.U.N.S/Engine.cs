@@ -199,7 +199,7 @@ public sealed class Engine : IDisposable
     }
 
     // Cached hotkey VK codes (0 = disabled)
-    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkLock, _hkStop, _hkHold;
+    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkBicycle, _hkLock, _hkStop, _hkHold;
     volatile bool _stickHold; // stick-hold key is down: the mouse places the stick and it stays there
 
     // ---- Weapon wheel number keys: 1-8 = Loadout slot (hold the wheel button, push the stick toward the slot, release) ----
@@ -226,6 +226,7 @@ public sealed class Engine : IDisposable
         _hkVehicles = HotkeyCode(s.HotkeyVehicles);
         _hkMelee = HotkeyCode(s.HotkeyMelee);
         _hkAiming = HotkeyCode(s.HotkeyAiming);
+        _hkBicycle = HotkeyCode(s.HotkeyBicycle);
         _hkLock = HotkeyCode(s.HotkeyLock);
         _hkLockTilde = InputNames.SameKey(s.HotkeyLock, "Oemtilde");
         _hkLockWin = s.LockAlsoWindowsKey || _hkLock == 0x5B || _hkLock == 0x5C;
@@ -506,13 +507,14 @@ public sealed class Engine : IDisposable
             return (IntPtr)1;
         }
 
-        // Quick Scenario Switcher hotkeys: F1 (On Foot), F2 (Vehicles), F3 (Melee), F4 (Aiming)
+        // Quick Scenario Switcher hotkeys: F1 (On Foot), F2 (Vehicles), F3 (Melee), F4 (Aiming), F5 (Bicycle)
         if (Active && isDown)
         {
             if (code == _hkOnFoot) { _aimSwitchedFromOnFoot = false; CurrentScenario = "On Foot"; StateChanged?.Invoke(); return (IntPtr)1; }
             if (code == _hkVehicles) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Land / Water Vehicles"; StateChanged?.Invoke(); return (IntPtr)1; }
             if (code == _hkMelee) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Melee"; StateChanged?.Invoke(); return (IntPtr)1; }
             if (code == _hkAiming) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Aiming"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == _hkBicycle) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Bicycle"; StateChanged?.Invoke(); return (IntPtr)1; }
 
         }
 

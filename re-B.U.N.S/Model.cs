@@ -296,9 +296,40 @@ public class Profile
     /// <summary>Presets saved before this version get their bindings rebuilt; newer ones only get additions (3: Caps = Focus).</summary>
     const int RebuildBelowPresetVersion = 2;
 
-    /// <summary>One-time fixes already applied to this saved profile (1: vehicle Handbrake moved to A; 2: L-Shift = Headlights while driving).</summary>
+    /// <summary>One-time fixes already applied to this saved profile (1: vehicle Handbrake moved to A; 2: L-Shift = Headlights while driving; 3: Bicycle binds).</summary>
     public int FixLevel { get; set; }
-    public const int CurrentFixLevel = 2;
+    public const int CurrentFixLevel = 3;
+
+    /// <summary>Riding a bike, per game scheme (bicycle controls: Default RT pedal / LT brake / B bunnyhop / A sprint / L3 bell;
+    /// Classic A pedal+sprint / RT front brake / LT rear brake / X bunnyhop; Left-Handed mirrors and swaps Bell (A) with
+    /// Sprint (R3)). W pedals, S brakes, Space bunnyhops, Shift sprints, E rings the bell, L-Click shoots.</summary>
+    public static List<Binding> BicycleBinds(GtaLayoutId scheme)
+    {
+        const string Bk = "Bicycle";
+        var list = new List<Binding>();
+        void B(string k, PadTarget t, string n) => list.Add(new Binding { Input = k, Target = t, Note = n, Scenario = Bk });
+        string N(PadTarget t) => InputNames.ShortTarget(t);
+        bool lh = scheme == GtaLayoutId.LeftHanded, classic = scheme == GtaLayoutId.Classic;
+        var pedal = classic ? PadTarget.A : lh ? PadTarget.LT : PadTarget.RT;
+        var brake = lh ? PadTarget.RT : PadTarget.LT;
+        var hop = classic ? PadTarget.X : PadTarget.B;
+        var sprint = lh ? PadTarget.RS : PadTarget.A;
+        var bell = lh ? PadTarget.A : PadTarget.LS;
+        var shoot = lh ? PadTarget.LB : PadTarget.RB;
+        var look = lh ? PadTarget.LS : PadTarget.RS;
+        B("W", pedal, $"Pedal ({N(pedal)})");
+        B("S", brake, $"{(classic ? "Rear Brake / Reverse" : "Brake / Reverse")} ({N(brake)})");
+        B("A", lh ? PadTarget.RStickLeft : PadTarget.LStickLeft, "Steer Left");
+        B("D", lh ? PadTarget.RStickRight : PadTarget.LStickRight, "Steer Right");
+        B("Space", hop, $"Bunnyhop ({N(hop)})");
+        B("LShiftKey", sprint, $"Sprint ({N(sprint)})");
+        B("E", bell, $"Bell ({N(bell)})");
+        B("Mouse1", shoot, $"Shoot ({N(shoot)})");
+        if (classic) B("Mouse2", PadTarget.RT, "Front Brake (RT)");
+        B("F", PadTarget.Y, "Dismount (Y)");
+        B("C", look, $"Look Behind ({N(look)})");
+        return list;
+    }
 
     /// <summary>The game's Headlights button while driving: X in Classic, B in the other schemes.</summary>
     public static PadTarget HeadlightsButton(GtaLayoutId scheme) => scheme == GtaLayoutId.Classic ? PadTarget.X : PadTarget.B;
@@ -315,6 +346,9 @@ public class Profile
             var h = HeadlightsButton(SchemeId);
             Bindings.Add(new Binding { Input = "LShiftKey", Target = h, Note = $"Headlights ({InputNames.ShortTarget(h)})", Scenario = V });
         }
+        // 3: bike controls (before, a bike used the On Foot or car binds, which press the wrong buttons on a bike)
+        if (FixLevel < 3 && !Bindings.Any(b => b.Scenario == "Bicycle"))
+            Bindings.AddRange(BicycleBinds(SchemeId));
         if (FixLevel < 1)
         foreach (var b in Bindings.Where(b => b.Scenario == V))
         {
@@ -847,6 +881,7 @@ public class Profile
             B("Q",           PadTarget.LB,          "Cover / Peek (LB)", sc: "Aiming");
             B("Space",       PadTarget.A,           "Combat Roll (A)", sc: "Aiming");
 
+            p.Bindings.AddRange(BicycleBinds(GtaLayoutId.Default)); // the preset plays on the game's Default scheme
             return p;
         }
 
@@ -944,6 +979,7 @@ public class Profile
                 AddVehicle(PadTarget.LT, PadTarget.RT, PadTarget.RStickLeft, PadTarget.RStickRight, PadTarget.LB, PadTarget.RB, PadTarget.RS, PadTarget.LS);
                 break;
         }
+        p.Bindings.AddRange(BicycleBinds(id));
         return p;
 
         // Vehicle scenario (F2). These override the on-foot "All" bindings for the same keys only

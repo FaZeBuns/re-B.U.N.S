@@ -29,6 +29,7 @@ public class AppSettings
     public string HotkeyVehicles { get; set; } = "F2";
     public string HotkeyMelee { get; set; } = "F3";
     public string HotkeyAiming { get; set; } = "F4";
+    public string HotkeyBicycle { get; set; } = "F5";
     public string HotkeyLock { get; set; } = "Oemtilde";
     // Back-compat only: true until the user picks/clears a lock key (then the lock key fully replaces backtick + Win)
     public bool LockAlsoWindowsKey { get; set; } = true;
@@ -52,12 +53,12 @@ public class AppSettings
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool HotkeysAreDefault =>
-        HotkeyOnFoot == "F1" && HotkeyVehicles == "F2" && HotkeyMelee == "F3" && HotkeyAiming == "F4" &&
+        HotkeyOnFoot == "F1" && HotkeyVehicles == "F2" && HotkeyMelee == "F3" && HotkeyAiming == "F4" && HotkeyBicycle == "F5" &&
         HotkeyLock == "Oemtilde" && LockAlsoWindowsKey && HotkeyStop == "Back" && StopRequiresCtrlAlt && HotkeyStickHold == "Mouse4";
 
     public void ResetHotkeys()
     {
-        HotkeyOnFoot = "F1"; HotkeyVehicles = "F2"; HotkeyMelee = "F3"; HotkeyAiming = "F4";
+        HotkeyOnFoot = "F1"; HotkeyVehicles = "F2"; HotkeyMelee = "F3"; HotkeyAiming = "F4"; HotkeyBicycle = "F5";
         HotkeyLock = "Oemtilde"; LockAlsoWindowsKey = true; HotkeyStop = "Back"; StopRequiresCtrlAlt = true; HotkeyStickHold = "Mouse4";
         WeaponWheelSlotKeys = DefaultWheelKeys();
     }

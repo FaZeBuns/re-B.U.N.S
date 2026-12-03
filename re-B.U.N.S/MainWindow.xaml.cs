@@ -213,6 +213,7 @@ public partial class MainWindow : Window
         if (Is(s.HotkeyVehicles)) return "Vehicles";
         if (Is(s.HotkeyMelee)) return "Melee";
         if (Is(s.HotkeyAiming)) return "Aiming";
+        if (Is(s.HotkeyBicycle)) return "Bicycle";
         if (Is(s.HotkeyStickHold)) return "Stick hold";
         if (s.WeaponWheelKeys && (s.WeaponWheelSlotKeys ?? AppSettings.DefaultWheelKeys()).Any(Is)) return "Weapon wheel slot";
         return null;
@@ -220,7 +221,7 @@ public partial class MainWindow : Window
 
     static string HotkeyBadge(string role) => role switch
     {
-        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Stop" => "STOP", "Stick hold" => "HOLD", "Weapon wheel slot" => "SLOT", _ => "KEY"
+        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Bicycle" => "BIKE", "Stop" => "STOP", "Stick hold" => "HOLD", "Weapon wheel slot" => "SLOT", _ => "KEY"
     };
 
     static string LockButtonText()
@@ -251,7 +252,7 @@ public partial class MainWindow : Window
         if (s.LockAlsoWindowsKey && !IsWinKeyName(s.HotkeyLock)) lockKeys.Add("Win");
         if (lockKeys.Count > 0) parts.Add($"[{string.Join(" / ", lockKeys)}] = Pause/Play");
 
-        var sc = new[] { s.HotkeyOnFoot, s.HotkeyVehicles, s.HotkeyMelee, s.HotkeyAiming }
+        var sc = new[] { s.HotkeyOnFoot, s.HotkeyVehicles, s.HotkeyMelee, s.HotkeyAiming, s.HotkeyBicycle }
             .Select(k => IsKeySet(k) ? InputNames.Pretty(k) : "-").ToList();
         if (sc.Any(k => k != "-")) parts.Add($"[{string.Join(" / ", sc)}] = Switch Scenario");
 
@@ -1781,6 +1782,7 @@ public partial class MainWindow : Window
         AddItem("Vehicles", false, false, () => s.HotkeyVehicles, v => s.HotkeyVehicles = v);
         AddItem("Melee", false, false, () => s.HotkeyMelee, v => s.HotkeyMelee = v);
         AddItem("Aiming", false, false, () => s.HotkeyAiming, v => s.HotkeyAiming = v);
+        AddItem("Bicycle", false, false, () => s.HotkeyBicycle, v => s.HotkeyBicycle = v);
         AddItem("Lock / Unlock", false, true, () => s.HotkeyLock, v => s.HotkeyLock = v);
         AddItem("Stop", true, false, () => s.HotkeyStop, v => s.HotkeyStop = v);
         AddItem("Stick hold", false, false, () => s.HotkeyStickHold, v => s.HotkeyStickHold = v, allowMouse: true,
