@@ -150,7 +150,7 @@ public partial class MainWindow
         c.Children.Add(Hint("Draws your key on top of the controller prompts (A, RB, LT …) while the pad is locked. Uses the Xbox or PlayStation icons to match your controller."));
         addCheck(c, "Read the prompts' words (Windows text recognition) to learn which words go with which button and flag likely misdetections", s.OverlayReadText, v => { s.OverlayReadText = v; s.Save(); });
         addCheck(c, "Find prompts by their words when the icon isn't recognised (needs the words learned first)", s.OverlayDetectByText, v => { s.OverlayDetectByText = v; s.Save(); });
-        c.Children.Add(Hint("Nothing is drawn for the words themselves. The words are learned while icons are matched, then used to double-check labels and to catch prompts whose icon the detector misses. Possible misdetections show in the status line above and in crash.log.", 6));
+        c.Children.Add(Hint("Nothing is drawn for the words themselves. The words are learned while icons are matched, then used to double-check labels and to catch prompts whose icon the detector misses. When the words disagree with a label twice in a row the label is hidden until they agree again; this shows in the status line above and in crash.log.", 6));
         addSlider(c, "Match strictness (higher = fewer wrong labels, lower = finds more prompts)", 0.55, 0.95, Math.Clamp(s.OverlayMatchScore, 0.55, 0.95), v =>
         {
             s.OverlayMatchScore = v;

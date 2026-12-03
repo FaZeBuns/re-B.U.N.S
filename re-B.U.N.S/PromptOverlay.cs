@@ -397,6 +397,8 @@ public sealed class PromptDetector : IDisposable
         public string Text;             // the prompt's words (OCR), null = not read yet
         public long OcrAt; public bool OcrBusy; public int OcrTries;
         public bool TextOnly;           // found by its words, not its icon: placed once, never followed
+        public int Suspect;             // consecutive text reads that contradicted the icon
+        public bool Hidden;             // the words disagreed twice in a row: not drawn until they agree again
     }
 
     // ---- Prompt text (Windows OCR): the words beside each icon, read on the scan thread's frame, recognised off-thread ----
@@ -419,7 +421,7 @@ public sealed class PromptDetector : IDisposable
         {
             foreach (var tr in _tracks)
             {
-                if (tr.OcrBusy || tr.OcrTries >= 6 || now - tr.OcrAt < (tr.Text == null ? 1500 : 15000)) continue;
+                if (tr.OcrBusy || tr.OcrTries >= 6 || now - tr.OcrAt < (tr.Text == null || tr.Suspect > 0 ? 1500 : 15000)) continue;
                 int ih = tr.Rect.Height;
                 int x0 = tr.Rect.Right + ih / 4, y0 = Math.Max(0, tr.Rect.Y - ih / 6);
                 int cw = Math.Min(ih * 14, _gray.Width - x0), ch = Math.Min(ih + ih / 3, _gray.Height - y0);
@@ -472,8 +474,9 @@ public sealed class PromptDetector : IDisposable
         return Enum.TryParse<PadTarget>(best.Key, out var t) ? t : null;
     }
 
-    void LearnOrFlag(PadTarget target, string text)
+    void LearnOrFlag(Track tr, string text)
     {
+        var target = tr.Target;
         string norm = Norm(text);
         if (norm.Length < 4) return;
         var words = AppSettings.Instance.PromptWords;
@@ -483,6 +486,7 @@ public sealed class PromptDetector : IDisposable
             if (dom != null && dom.Value != target)
             {
                 Flags++;
+                if (++tr.Suspect >= 2 && !tr.Hidden) { tr.Hidden = true; PromptLog.Write($"Hiding the {target} label: the prompt says \"{norm}\", which goes with {dom.Value}."); }
                 LastFlag = $"{target} label, but \"{norm}\" usually goes with {dom.Value}";
                 long now = Environment.TickCount64;
                 string key = target + "|" + norm;
@@ -493,6 +497,8 @@ public sealed class PromptDetector : IDisposable
                 }
                 return; // don't learn from a suspect pairing
             }
+            tr.Suspect = 0;
+            if (tr.Hidden) { tr.Hidden = false; PromptLog.Write($"Showing the {target} label again: the prompt now agrees."); }
             if (!words.TryGetValue(norm, out var d)) words[norm] = d = new Dictionary<string, int>();
             d[target.ToString()] = d.TryGetValue(target.ToString(), out int n) ? n + 1 : 1;
             if (words.Count > 400) { var drop = words.OrderBy(kv => kv.Value.Values.Sum()).First().Key; words.Remove(drop); }
@@ -586,7 +592,7 @@ public sealed class PromptDetector : IDisposable
             var res = await _ocr.RecognizeAsync(bmp);
             string t = CleanOcr(res.Text);
             lock (_sync) { if (t != null) { tr.Text = t; tr.OcrTries = 0; } else if (tr.Text == null) tr.OcrTries++; }
-            if (t != null && !tr.TextOnly) LearnOrFlag(tr.Target, t);
+            if (t != null && !tr.TextOnly) LearnOrFlag(tr, t);
             if (t != null && _ocrLogged.Add(tr.Target + "|" + t)) PromptLog.Write($"Prompt text: {tr.Target} -> \"{t}\"");
         }
         catch (Exception ex) { if (!_ocrFailedLogged) { _ocrFailedLogged = true; PromptLog.Write("Prompt text reading failed", ex); } tr.OcrTries = 99; }
@@ -1442,20 +1448,21 @@ public sealed class PromptDetector : IDisposable
         var hc = new HashCode();
         hc.Add(r);
         hc.Add(scen, StringComparer.OrdinalIgnoreCase);
-        foreach (var t in _tracks.OrderBy(x => x.Target).ThenBy(x => x.Rect.X).ThenBy(x => x.Rect.Y))
+        var shown = _tracks.Where(x => !x.Hidden).ToList();
+        foreach (var t in shown.OrderBy(x => x.Target).ThenBy(x => x.Rect.X).ThenBy(x => x.Rect.Y))
         {
             hc.Add(t.Target); hc.Add(t.Rect.Width); hc.Add(t.Rect.Height);
             hc.Add((int)Math.Round(t.Cx * 4)); hc.Add((int)Math.Round(t.Cy * 4)); // quarter-pixel moves publish
         }
         int sig = hc.ToHashCode();
-        if (_tracks.Count == 0)
+        if (shown.Count == 0)
         {
             if (_published) { _published = false; _lastSig = 0; _publish(new PromptSnapshot(r, Array.Empty<PromptHit>(), scen)); }
             return;
         }
         if (_published && sig == _lastSig) return;
         _published = true; _lastSig = sig;
-        _publish(new PromptSnapshot(r, _tracks.Select(t => new PromptHit(t.Target, t.Rect, t.Cx, t.Cy, t.Stamp, t.Text)).ToArray(), scen));
+        _publish(new PromptSnapshot(r, shown.Select(t => new PromptHit(t.Target, t.Rect, t.Cx, t.Cy, t.Stamp, t.Text)).ToArray(), scen));
     }
 
     /// <summary>Fast path: icons are bright glyphs, so only match templates around bright blobs of roughly icon size.</summary>
