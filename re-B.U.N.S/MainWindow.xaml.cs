@@ -1983,6 +1983,18 @@ public partial class MainWindow : Window
         AddCheck(c2, "Invert vertical look", p.Mouse.InvertY, v => p.Mouse.InvertY = v);
 
 
+        // Driving feel (all profiles)
+        Card(sp, "DRIVING FEEL (cars, bikes, boats)", out var cd);
+        var gs = AppSettings.Instance;
+        var gsSave = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        gsSave.Tick += (_, _) => { gsSave.Stop(); gs.Save(); };
+        void GsSet(Action a) { a(); gsSave.Stop(); gsSave.Start(); }
+        cd.Children.Add(Label("Makes keyboard driving feel analogue. 0 = off (keys act instantly, as before). Only applies in the Land / Water Vehicles scenario.", 4));
+        AddSliderStep(cd, "Steering ramp (ms from straight to full lock)", 0, 1000, gs.SteerRampMs, v => GsSet(() => gs.SteerRampMs = v), 10);
+        AddSliderStep(cd, "Steering auto-centre (ms to ease back to straight when no steering key is held)", 0, 1000, gs.SteerCenterMs, v => GsSet(() => gs.SteerCenterMs = v), 10);
+        AddSliderStep(cd, "Gas ramp (ms from 0 to full throttle)", 0, 1500, gs.ThrottleRampMs, v => GsSet(() => gs.ThrottleRampMs = v), 10);
+        AddSliderStep(cd, "Tap length (ms) - how long a 'tap' binding presses the controller button (handbrake taps, short drifts)", 20, 600, gs.TapPulseMs, v => GsSet(() => gs.TapPulseMs = v), 5);
+
         // Game window, automatic scenario switching, button prompt overlay
         BuildPictureCards(title => { Card(sp, title, out var body); return body; }, AddCheck, AddSlider);
 

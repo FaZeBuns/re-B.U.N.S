@@ -48,6 +48,11 @@ public class AppSettings
     public double LabelLeadMs { get; set; } = 35;      // how far ahead of the last picture the label aims (ms)
     public double LabelStiffness { get; set; } = 13;   // spring stiffness x100: higher = tracks closer, shakes more
     public bool StreamSharpenEnhanced { get; set; } = true; // edge-aware (AMD CAS, WebGL) sharpening instead of the simple filter; costs about one frame of delay
+    // Driving feel (land / water vehicles): 0 = off (keys are instant, like before)
+    public double SteerRampMs { get; set; } = 0;     // time for A/D to reach full lock
+    public double SteerCenterMs { get; set; } = 0;   // time to ease back to straight when no steering key is held
+    public double ThrottleRampMs { get; set; } = 0;  // time for the gas key to reach full throttle
+    public double TapPulseMs { get; set; } = 90;     // length of a "tap" binding's controller press (handbrake taps, etc.)
     public bool StreamAutoSharpen { get; set; } = true;   // sharpen dark scenes less (compression noise shows there)
     public double StreamBrightness { get; set; } = 0;     // -50..50 (%)
     public double StreamContrast { get; set; } = 0;

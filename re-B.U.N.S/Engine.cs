@@ -657,6 +657,7 @@ public sealed class Engine : IDisposable
         var mouseVel = new MouseVelocity();
         double hx = 0, hy = 0; bool holding = false; // stick-hold position (unit circle)
         double fcx = 0, fcy = 0;                      // flick carry: turn owed beyond full stick (stick-units x ms)
+        double steerX = 0, gasRt = 0;                 // eased steering / gas for the driving-feel settings
         long nextProcCheck = 0;
         try
         {
@@ -734,7 +735,7 @@ public sealed class Engine : IDisposable
                                 on = heldSignal || tick < _pulseUntil[i];
                                 break;
                             case BindMode.TapPulse:
-                                if (newEdge) _pulseUntil[i] = tick + 90;
+                                if (newEdge) _pulseUntil[i] = tick + (long)Math.Clamp(AppSettings.Instance.TapPulseMs, 20, 600);
                                 on = tick < _pulseUntil[i];
                                 break;
                             case BindMode.HoldPulse:
@@ -768,9 +769,26 @@ public sealed class Engine : IDisposable
                             default: btnMask |= 1u << (int)b.Target; break;
                         }
                     }
+                    // Driving feel: ease the steering and the gas in land / water vehicles (instant when the settings are 0).
+                    var ds = AppSettings.Instance;
+                    bool driving = CurrentScenario.Equals("Land / Water Vehicles", StringComparison.OrdinalIgnoreCase);
+                    double dtc = Math.Min(dt, 50);
+                    if (driving && (ds.SteerRampMs > 0 || ds.SteerCenterMs > 0))
+                    {
+                        double target = Math.Clamp(lx, -1, 1);
+                        if (target != 0 && ds.SteerRampMs > 0) steerX = MoveToward(steerX, target, dtc / ds.SteerRampMs);
+                        else if (target == 0 && ds.SteerCenterMs > 0) steerX = MoveToward(steerX, 0, dtc / ds.SteerCenterMs);
+                        else steerX = target;
+                        lx = steerX;
+                    }
+                    else steerX = lx;
+                    if (driving && ds.ThrottleRampMs > 0 && rt > gasRt) gasRt = MoveToward(gasRt, rt, dtc / ds.ThrottleRampMs);
+                    else gasRt = rt;
+                    rt = gasRt;
                     Circle(ref lx, ref ly);
                     Circle(ref rx, ref ry);
                 }
+                else { steerX = 0; gasRt = 0; }
 
                 int dx = Interlocked.Exchange(ref _accX, 0), dy = Interlocked.Exchange(ref _accY, 0);
                 var ms = p.Mouse;
@@ -895,6 +913,8 @@ public sealed class Engine : IDisposable
 
     /// <summary>Mouse counts (pixels of raw movement) for a full stick deflection while the stick-hold key is held.</summary>
     const double StickHoldCounts = 150;
+
+    static double MoveToward(double cur, double target, double step) => cur < target ? Math.Min(target, cur + step) : Math.Max(target, cur - step);
 
     static void Circle(ref double x, ref double y)
     {
