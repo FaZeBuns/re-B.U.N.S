@@ -276,7 +276,7 @@ public class Profile
         if (FocusBindAdded) return false;
         FocusBindAdded = true;
         if (!Bindings.Any(b => b.Target == PadTarget.Focus) &&
-            !Bindings.Any(b => string.Equals(b.Input, "Capital", StringComparison.OrdinalIgnoreCase)))
+            !Bindings.Any(b => InputNames.SameKey(b.Input, "Capital")))
             Bindings.Add(new Binding { Input = "Capital", Target = PadTarget.Focus, Note = "FOCUS (L3 + R3)", Scenario = "All" });
         return true;
     }

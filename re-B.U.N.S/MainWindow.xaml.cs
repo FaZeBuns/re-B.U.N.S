@@ -1110,7 +1110,7 @@ public partial class MainWindow : Window
     /// </summary>
     (List<Binding> Binds, bool Inherited, List<Binding> Replaced) KbBindsFor(string input)
     {
-        var forKey = _cur.Bindings.Where(b => string.Equals(b.Input, input, StringComparison.OrdinalIgnoreCase)).ToList();
+        var forKey = _cur.Bindings.Where(b => InputNames.SameKey(b.Input, input)).ToList();
         var global = forKey.Where(b => IsGlobalScenario(b.Scenario)).ToList();
         if (IsGlobalScenario(_kbScenario)) return (global, false, new());
         var own = forKey.Where(b => string.Equals(b.Scenario, _kbScenario, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -1299,8 +1299,9 @@ public partial class MainWindow : Window
         if (_cur == null) return new();
         var sc = _activeScenarioName ?? "On Foot";
         var own = _cur.Bindings.Where(b => !IsAllScenario(b) && b.Scenario.Equals(sc, StringComparison.OrdinalIgnoreCase)).ToList();
-        var ownKeys = new HashSet<string>(own.Select(b => b.Input), StringComparer.OrdinalIgnoreCase);
-        return own.Concat(_cur.Bindings.Where(b => IsAllScenario(b) && !ownKeys.Contains(b.Input))).ToList();
+        // by key code like the engine: "Oem3" and "Oemtilde" are the same key
+        var ownKeys = new HashSet<int>(own.Select(b => InputNames.ToCode(b.Input)));
+        return own.Concat(_cur.Bindings.Where(b => IsAllScenario(b) && !ownKeys.Contains(InputNames.ToCode(b.Input)))).ToList();
     }
 
     static readonly PadTarget[] LStickDirs = { PadTarget.LStickUp, PadTarget.LStickLeft, PadTarget.LStickDown, PadTarget.LStickRight };
@@ -1758,7 +1759,7 @@ public partial class MainWindow : Window
             wrap.Children.Add(item);
 
             bool bound = _cur != null && _cur.Bindings.Any(b => b.Target != PadTarget.None && (
-                (IsKeySet(k) && string.Equals(b.Input, k, StringComparison.OrdinalIgnoreCase)) ||
+                (IsKeySet(k) && InputNames.SameKey(b.Input, k)) ||
                 (isLock && IsWinKeyName(b.Input) && (s.LockAlsoWindowsKey || IsWinKeyName(k)))));
             if (bound) clashes.Add(label);
         }

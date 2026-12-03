@@ -34,7 +34,23 @@ public static class InputNames
         _ => ((Keys)code).ToString()
     };
 
-    public static string Pretty(string name) => name switch
+    // Windows has two names for each punctuation key (Oem3 = Oemtilde, Oem1 = OemSemicolon ...): name them by key code
+    static string OemSymbol(int code) => code switch
+    {
+        186 => ";", 187 => "=", 188 => ",", 189 => "-", 190 => ".", 191 => "/", 192 => "`",
+        219 => "[", 220 => "\\", 221 => "]", 222 => "'", 226 => "\\", _ => null
+    };
+
+    /// <summary>True when two input names are the same physical key (e.g. "Oem3" and "Oemtilde").</summary>
+    public static bool SameKey(string a, string b)
+    {
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        int ca = ToCode(a);
+        return ca > 0 && ca == ToCode(b);
+    }
+
+    public static string Pretty(string name) =>
+        name != null && name.StartsWith("Oem", StringComparison.OrdinalIgnoreCase) && OemSymbol(ToCode(name)) is { } sym ? sym : name switch
     {
         "Mouse1" => "L-Click", "Mouse2" => "R-Click", "Mouse3" => "M-Click",
         "Mouse4" => "Mouse 4", "Mouse5" => "Mouse 5", "WheelUp" => "Wheel ↑", "WheelDown" => "Wheel ↓",
@@ -211,7 +227,7 @@ public sealed class Engine : IDisposable
         _hkMelee = HotkeyCode(s.HotkeyMelee);
         _hkAiming = HotkeyCode(s.HotkeyAiming);
         _hkLock = HotkeyCode(s.HotkeyLock);
-        _hkLockTilde = string.Equals(s.HotkeyLock, "Oemtilde", StringComparison.OrdinalIgnoreCase);
+        _hkLockTilde = InputNames.SameKey(s.HotkeyLock, "Oemtilde");
         _hkLockWin = s.LockAlsoWindowsKey || _hkLock == 0x5B || _hkLock == 0x5C;
         _hkStop = HotkeyCode(s.HotkeyStop);
         _hkStopCtrlAlt = s.StopRequiresCtrlAlt;
