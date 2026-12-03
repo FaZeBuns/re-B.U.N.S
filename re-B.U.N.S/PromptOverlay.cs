@@ -805,7 +805,7 @@ public sealed class PromptDetector : IDisposable
     bool ReadColor(Drw.Rectangle area, Cv.Mat bgraOut)
     {
         if (!ReadColorRaw(area, bgraOut)) return false;
-        if (_targetDesc == "play.xbox window" && area.Y == 0 && bgraOut.Rows >= 100)
+        if (AppSettings.Instance.HideStreamStatsStrip && _targetDesc == "play.xbox window" && area.Y == 0 && bgraOut.Rows >= 100)
         {
             int n = (int)Math.Round(bgraOut.Rows * StatsStripFrac);
             using var clean = bgraOut.RowRange(n, n + 1);

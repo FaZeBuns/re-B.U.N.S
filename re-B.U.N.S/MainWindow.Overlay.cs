@@ -129,6 +129,8 @@ public partial class MainWindow
         c = card("AUTOMATIC SCENARIO SWITCHING");
         addCheck(c, "Switch On Foot ↔ Vehicles from the game picture", s.AutoScenarioFromPicture, v => { s.AutoScenarioFromPicture = v; s.Save(); });
         c.Children.Add(Hint("Checks the game about 5 times a second. Right after F (enter / exit) it switches within a second; otherwise only when it is sure. Menus (pause, map, settings) use On Foot controls and switch back when they close. F1–F4 always work."));
+        addCheck(c, "Ignore the stream-stats strip at the top of the play.xbox window", s.HideStreamStatsStrip, v => { s.HideStreamStatsStrip = v; s.Save(); });
+        c.Children.Add(Hint("Only turn this on if the Xbox stream shows its stats bar across the top. With the bar off, leave it off.", 4));
         addCheck(c, "Switch to Aiming while holding right-click (On Foot only)", s.AutoSwitchAimOnRightClick, v => { s.AutoSwitchAimOnRightClick = v; s.Save(); });
         c.Children.Add(new Border { Height = 8 });
         addCheck(c, "Record training samples", s.RecordScenarioSamples, v => { s.RecordScenarioSamples = v; s.Save(); });

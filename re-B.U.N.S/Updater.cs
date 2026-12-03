@@ -44,6 +44,7 @@ public class AppSettings
     public bool OverlayEnabled { get; set; } = false;
     public string OverlayTargetProcess { get; set; } = ""; // "" = the screen the mouse is locked to
     public string OverlayTargetTitle { get; set; } = "";   // prefer the window of that app whose title contains this (e.g. "xbox")
+    public bool HideStreamStatsStrip { get; set; } = false; // paint over the stream-stats strip at the top of the play.xbox window (only when its stats overlay is on)
     public bool AutoScenarioFromPicture { get; set; } = false; // switch On Foot <-> Vehicles with the image classifier (VehicleClassifier)
     public bool RecordScenarioSamples { get; set; } = false; // save ~1 frame/s per scenario (classifier training data)
     public bool WeaponWheelKeys { get; set; } = false;      // number keys 1-8 pick a Loadout wheel slot
