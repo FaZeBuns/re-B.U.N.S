@@ -475,6 +475,15 @@ public sealed class PromptDetector : IDisposable
     {
         string proc = AppSettings.Instance.OverlayTargetProcess;
         hwnd = IntPtr.Zero;
+        // the built-in play.xbox window wins while it is open: read its own pixels
+        var play = PlayWindow.Handle;
+        if (play != IntPtr.Zero && OvNative.IsWindowVisible(play) && !OvNative.IsIconic(play) && OvNative.GetWindowRect(play, out var pr))
+        {
+            rect = new Drw.Rectangle(pr.Left, pr.Top, pr.Right - pr.Left, pr.Bottom - pr.Top);
+            hwnd = play;
+            desc = "play.xbox window";
+            return rect.Width >= 64 && rect.Height >= 64;
+        }
         if (string.IsNullOrWhiteSpace(proc))
         {
             rect = _engine.LockedMonitorBounds;

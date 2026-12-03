@@ -323,6 +323,9 @@ public sealed class Engine : IDisposable
 
     public void ToggleLock() => SetLocked(!Locked);
 
+    /// <summary>When set (the play.xbox window is open), the mouse lock uses this monitor instead of the one under the cursor.</summary>
+    public System.Drawing.Rectangle? LockBoundsOverride { get; set; }
+
     /// <summary>Releases the mouse (Locked = false) so the user can interact with the desktop.</summary>
     public void Unlock() => SetLocked(false);
 
@@ -341,7 +344,10 @@ public sealed class Engine : IDisposable
                 var screens = System.Windows.Forms.Screen.AllScreens;
                 const int monIdx = -1; // always the active monitor (the monitor picker was removed)
                 System.Drawing.Rectangle bounds;
-                if (monIdx >= 0 && monIdx < screens.Length)
+                var play = LockBoundsOverride; // the play.xbox window's monitor while it is open
+                if (play is { Width: > 0, Height: > 0 })
+                    bounds = play.Value;
+                else if (monIdx >= 0 && monIdx < screens.Length)
                     bounds = screens[monIdx].Bounds;
                 else if (screens.Length > 0)
                     bounds = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(_savedCursorPos.X, _savedCursorPos.Y)).Bounds;

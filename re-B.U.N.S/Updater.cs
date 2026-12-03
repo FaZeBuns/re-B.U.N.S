@@ -30,6 +30,8 @@ public class AppSettings
     public string HotkeyMelee { get; set; } = "F3";
     public string HotkeyAiming { get; set; } = "F4";
     public string HotkeyBicycle { get; set; } = "F5";
+    /// <summary>Monitor for the play.xbox window (Screen.DeviceName, e.g. \\.\DISPLAY2); empty = the main monitor.</summary>
+    public string PlayMonitorDevice { get; set; } = "";
     public string HotkeyLock { get; set; } = "Oemtilde";
     // Back-compat only: true until the user picks/clears a lock key (then the lock key fully replaces backtick + Win)
     public bool LockAlsoWindowsKey { get; set; } = true;

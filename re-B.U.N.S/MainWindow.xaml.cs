@@ -534,6 +534,39 @@ public partial class MainWindow : Window
         }
     }
 
+    // ================= play.xbox window =================
+    void PlayXbox_Click(object sender, RoutedEventArgs e)
+    {
+        bool fresh = PlayWindow.Current == null;
+        var w = PlayWindow.Open(PlayWindow.SavedScreen());
+        if (fresh)
+        {
+            // the mouse lock follows the play window's monitor while it is open
+            w.MonitorChanged += () => _engine.LockBoundsOverride = PlayWindow.Current?.MonitorBounds;
+            _engine.LockBoundsOverride = w.MonitorBounds;
+        }
+    }
+
+    void PlayMonitor_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu { PlacementTarget = (UIElement)sender, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        var saved = PlayWindow.SavedScreen();
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        for (int i = 0; i < screens.Length; i++)
+        {
+            var sc = screens[i];
+            var item = new MenuItem { Header = PlayWindow.ScreenLabel(sc, i), IsCheckable = true, IsChecked = sc.DeviceName == saved.DeviceName };
+            item.Click += (_, _) =>
+            {
+                AppSettings.Instance.PlayMonitorDevice = sc.DeviceName;
+                AppSettings.Instance.Save();
+                PlayWindow.Current?.MoveTo(sc); // an open window moves straight there
+            };
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
+    }
+
     void XboxToggle_Click(object sender, RoutedEventArgs e) => SetControllerType(ControllerType.Xbox);
     void PsToggle_Click(object sender, RoutedEventArgs e) => SetControllerType(ControllerType.PlayStation);
 
