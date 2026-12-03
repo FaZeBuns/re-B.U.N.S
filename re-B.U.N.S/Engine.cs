@@ -845,7 +845,7 @@ public sealed class Engine : IDisposable
                     if (!active || el >= hold + WheelStickAfterMs) Interlocked.CompareExchange(ref _wheelSlot, -1, ws);
                     else
                     {
-                        var wheelBtn = p.LayoutId == GtaLayoutId.LeftHanded ? PadTarget.RB : PadTarget.LB;
+                        var wheelBtn = p.SchemeId == GtaLayoutId.LeftHanded ? PadTarget.RB : PadTarget.LB;
                         if (el < hold) btnMask |= 1u << (int)wheelBtn;
                         if (el >= Math.Max(WheelStickMinMs, hold - WheelStickLeadMs))
                         {

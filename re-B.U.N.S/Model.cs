@@ -253,6 +253,34 @@ public class Profile
 {
     public string Name { get; set; } = "New Profile";
     public GtaLayoutId LayoutId { get; set; } = GtaLayoutId.Custom;
+
+    /// <summary>For a custom profile: the in-game control scheme it is made for (its labels, Left-Handed wheel ...).
+    /// Custom = not known yet (worked out from the binds on load).</summary>
+    public GtaLayoutId BaseLayout { get; set; } = GtaLayoutId.Custom;
+
+    /// <summary>The in-game control scheme this profile's labels and scheme logic follow.</summary>
+    [JsonIgnore]
+    public GtaLayoutId SchemeId => LayoutId != GtaLayoutId.Custom ? LayoutId
+        : BaseLayout != GtaLayoutId.Custom ? BaseLayout : GtaLayoutId.Default;
+
+    /// <summary>The built-in scheme whose binds this profile shares the most of (what it was most likely copied from).</summary>
+    public GtaLayoutId GuessBaseLayout()
+    {
+        static HashSet<(int, PadTarget, string)> Set(IEnumerable<Binding> bs) =>
+            new(bs.Select(b => (InputNames.ToCode(b.Input), b.Target, string.IsNullOrEmpty(b.Scenario) ? "All" : b.Scenario)));
+        var mine = Set(Bindings);
+        // shared / all (Jaccard), so a scheme with more binds doesn't win just by being bigger
+        double Score(GtaLayoutId id)
+        {
+            var theirs = Set(CreateGta6Preset(id).Bindings);
+            int both = theirs.Count(mine.Contains);
+            return both / (double)(mine.Count + theirs.Count - both);
+        }
+        return GtaLayouts.Select(i => i.Id)
+            .OrderByDescending(Score)
+            .ThenBy(id => id == GtaLayoutId.Default ? 0 : 1)
+            .First();
+    }
     public ControllerType ControllerType { get; set; } = ControllerType.Xbox;
     public string ActiveScenario { get; set; } = "On Foot";
     public List<string> Processes { get; set; } = new();
@@ -420,6 +448,139 @@ public class Profile
         }
     };
 
+    // ================= In-game labels per scenario =================
+    // Default scheme, read from the game's own controls screens (Xbox + PS5 screenshots, tap and hold views merged).
+    // Tap label, hold label (null = none). A null tap with a hold label = hold-only.
+    static CalloutSpec S(PadTarget t, string tap, string hold = null) => new(t, "", tap, hold, IsLeftSide(t));
+
+    static bool IsLeftSide(PadTarget t) => t is PadTarget.Back or PadTarget.LB or PadTarget.LT or PadTarget.DUp or PadTarget.DLeft
+        or PadTarget.DDown or PadTarget.DRight or PadTarget.LS or PadTarget.LStickUp;
+
+    static readonly PadTarget[] CalloutOrder =
+    {
+        PadTarget.Back, PadTarget.LB, PadTarget.LT, PadTarget.DUp, PadTarget.DLeft, PadTarget.DDown, PadTarget.DRight, PadTarget.LS, PadTarget.LStickUp,
+        PadTarget.Start, PadTarget.RB, PadTarget.RT, PadTarget.Y, PadTarget.X, PadTarget.B, PadTarget.A, PadTarget.RS, PadTarget.RStickUp
+    };
+
+    public static readonly string[] GameScenarios = { "On Foot", "Aiming", "Melee", "Land / Water Vehicles", "Aircraft", "Bicycle", "Swimming", "Parachute" };
+
+    static readonly Dictionary<string, CalloutSpec[]> DefaultScenarioCallouts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Aiming"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LB, "HOLSTER", "LOADOUT"), S(PadTarget.LT, "AIM / INTERACT"),
+            S(PadTarget.DUp, "ZOOM SCOPE IN"), S(PadTarget.DLeft, "SWITCH SHOULDER"), S(PadTarget.DDown, "ZOOM SCOPE OUT"),
+            S(PadTarget.DRight, "DETONATE EXPLOSIVES"), S(PadTarget.LS, "RUN"), S(PadTarget.LStickUp, "MOVE"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RB, "COVER", "QUICK THROW"), S(PadTarget.RT, "SHOOT"),
+            S(PadTarget.Y, "QUICK SWAP WEAPON"), S(PadTarget.X, "MELEE"), S(PadTarget.B, "CROUCH"),
+            S(PadTarget.RS, "ZOOM / THROW PATH"), S(PadTarget.RStickUp, "LOOK"),
+        },
+        ["Melee"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LT, "LOCK-ON / STRAFE"), S(PadTarget.LStickUp, "MOVE"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RT, "GRAPPLE"), S(PadTarget.X, "PUNCH / KICK"),
+            S(PadTarget.A, "BLOCK / DODGE"), S(PadTarget.RStickUp, "LOOK"),
+        },
+        ["Land / Water Vehicles"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LB, "HOLSTER"), S(PadTarget.LT, "BRAKE / REVERSE"),
+            S(PadTarget.DUp, "CELLPHONE", "INTERACT"), S(PadTarget.DLeft, "INDICATE LEFT"), S(PadTarget.DDown, "OBJECTIVE / MINIMAP", "QUICK NAVIGATION"),
+            S(PadTarget.DRight, "INDICATE RIGHT", "PARTNER MENU"), S(PadTarget.LS, "HORN / NITROUS"), S(PadTarget.LStickUp, "TURN"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RB, "SHOOT"), S(PadTarget.RT, "ACCELERATE"),
+            S(PadTarget.Y, "EXIT VEHICLE"), S(PadTarget.X, "MELEE"), S(PadTarget.B, "HEADLIGHTS", "DUCK"),
+            S(PadTarget.A, "HANDBRAKE"), S(PadTarget.RS, "LOOK BEHIND"), S(PadTarget.RStickUp, "LOOK"),
+        },
+        ["Aircraft"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LB, "HOLSTER"), S(PadTarget.LT, "THROTTLE DOWN"),
+            S(PadTarget.DUp, "CELLPHONE"), S(PadTarget.DLeft, "RADIO CONTROLS"), S(PadTarget.DDown, "OBJECTIVE / MINIMAP"),
+            S(PadTarget.DRight, null, "PARTNER MENU"), S(PadTarget.LS, "UNDERCARRIAGE"), S(PadTarget.LStickUp, "PITCH / ROLL"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RB, "SHOOT"), S(PadTarget.RT, "THROTTLE UP"),
+            S(PadTarget.Y, "EXIT VEHICLE"), S(PadTarget.X, "YAW LEFT"), S(PadTarget.B, "YAW RIGHT"),
+            S(PadTarget.RS, "LOOK BEHIND"), S(PadTarget.RStickUp, "LOOK"),
+        },
+        ["Bicycle"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LB, "HOLSTER", "LOADOUT"), S(PadTarget.LT, "BRAKE / REVERSE"),
+            S(PadTarget.DUp, "CELLPHONE", "INTERACT"), S(PadTarget.DDown, "OBJECTIVE / MINIMAP", "QUICK NAVIGATION"),
+            S(PadTarget.DRight, null, "PARTNER MENU"), S(PadTarget.LS, "BELL"), S(PadTarget.LStickUp, "TURN / LEAN"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RB, "SHOOT"), S(PadTarget.RT, "PEDAL / MOVE FORWARD"),
+            S(PadTarget.Y, "DISMOUNT"), S(PadTarget.X, "MELEE"), S(PadTarget.B, "BUNNYHOP"),
+            S(PadTarget.A, "SPRINT"), S(PadTarget.RS, "LOOK BEHIND"), S(PadTarget.RStickUp, "LOOK"),
+        },
+        ["Swimming"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LB, "HOLSTER"), S(PadTarget.LT, "AIM / STRAFE"),
+            S(PadTarget.DLeft, "RADIO CONTROLS"), S(PadTarget.DDown, "OBJECTIVE / MINIMAP"), S(PadTarget.DRight, null, "PARTNER MENU"),
+            S(PadTarget.LS, "SWIM FASTER"), S(PadTarget.LStickUp, "MOVE"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RB, "DIVE"), S(PadTarget.RT, "SHOOT"),
+            S(PadTarget.X, "MELEE"), S(PadTarget.A, "SURFACE"), S(PadTarget.RS, "LOOK BEHIND"), S(PadTarget.RStickUp, "LOOK"),
+        },
+        ["Parachute"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LB, "HOLSTER"), S(PadTarget.LT, "BRAKE LEFT"),
+            S(PadTarget.DUp, "CELLPHONE"), S(PadTarget.DLeft, "RADIO CONTROLS"), S(PadTarget.DDown, "OBJECTIVE / MINIMAP"),
+            S(PadTarget.DRight, null, "PARTNER MENU"), S(PadTarget.LStickUp, "TURN"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RB, "SHOOT"), S(PadTarget.RT, "BRAKE RIGHT"),
+            S(PadTarget.Y, "DETACH PARACHUTE"), S(PadTarget.A, "OPEN PARACHUTE"), S(PadTarget.RS, "LOOK BEHIND"), S(PadTarget.RStickUp, "LOOK"),
+        },
+    };
+
+    // Classic and Left-Handed per scenario, from the published scheme tables (Insider Gaming's full per-scheme tables,
+    // cross-checked with GamerFuzion and OutputLag). Classic changes these buttons vs Default (tap + hold both null =
+    // the button does nothing there); Aircraft and Parachute are the same as Default.
+    static readonly Dictionary<string, (PadTarget T, string Tap, string Hold)[]> ClassicChanges = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Aiming"] = new[] { (PadTarget.A, "RUN", (string)null), (PadTarget.X, "JUMP / CLIMB", null), (PadTarget.B, "MELEE", null), (PadTarget.LS, "CROUCH", null) },
+        ["Melee"] = new[] { (PadTarget.X, "BLOCK / DODGE", (string)null), (PadTarget.B, "PUNCH / KICK", null), (PadTarget.A, null, null) },
+        ["Land / Water Vehicles"] = new[] { (PadTarget.X, "HEADLIGHTS", "DUCK"), (PadTarget.B, "MELEE", null) },
+        ["Bicycle"] = new[]
+        {
+            (PadTarget.RT, "FRONT BRAKE", (string)null), (PadTarget.LT, "REAR BRAKE / REVERSE", null),
+            (PadTarget.A, "PEDAL / SPRINT", null), (PadTarget.X, "BUNNYHOP", null), (PadTarget.B, "MELEE", null)
+        },
+        ["Swimming"] = new[] { (PadTarget.X, "SURFACE", (string)null), (PadTarget.A, "SWIM FASTER", null), (PadTarget.B, "MELEE", null), (PadTarget.LS, null, null) },
+    };
+
+    // Left-Handed mirrors bumpers, triggers, stick clicks and sticks everywhere; the bicycle also swaps Bell and Sprint.
+    static readonly Dictionary<string, (PadTarget T, string Tap, string Hold)[]> LeftHandedChanges = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Bicycle"] = new[] { (PadTarget.A, "BELL", (string)null), (PadTarget.RS, "SPRINT", null) },
+    };
+
+    static PadTarget Mirror(PadTarget t) => t switch
+    {
+        PadTarget.LB => PadTarget.RB, PadTarget.RB => PadTarget.LB, PadTarget.LT => PadTarget.RT, PadTarget.RT => PadTarget.LT,
+        PadTarget.LS => PadTarget.RS, PadTarget.RS => PadTarget.LS, PadTarget.LStickUp => PadTarget.RStickUp, PadTarget.RStickUp => PadTarget.LStickUp,
+        _ => t
+    };
+
+    static bool IsOnFoot(string scenario) => string.IsNullOrEmpty(scenario) || scenario.Equals("On Foot", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The game's button labels for a scheme in a scenario, in callout order (left side, then right side).</summary>
+    public static CalloutSpec[] CalloutsFor(GtaLayoutId scheme, string scenario)
+    {
+        // ★ re-B.U.N.S is a keyboard preset for the game's Default scheme: it shows Default's labels
+        var gameScheme = scheme is GtaLayoutId.ReBuns or GtaLayoutId.Custom ? GtaLayoutId.Default : scheme;
+        if (IsOnFoot(scenario) || !DefaultScenarioCallouts.TryGetValue(scenario, out var def))
+            return (GtaLayouts.FirstOrDefault(x => x.Id == gameScheme) ?? GtaLayouts[1]).Callouts;
+
+        var list = def.Select(c => S(gameScheme == GtaLayoutId.LeftHanded ? Mirror(c.Target) : c.Target, c.TapLabel, c.HoldLabel)).ToList();
+        var changes = gameScheme switch
+        {
+            GtaLayoutId.Classic => ClassicChanges,
+            GtaLayoutId.LeftHanded => LeftHandedChanges,
+            _ => null
+        };
+        if (changes != null && changes.TryGetValue(scenario, out var edits))
+            foreach (var (t, tap, hold) in edits)
+            {
+                list.RemoveAll(c => c.Target == t);
+                if (tap != null || hold != null) list.Add(S(t, tap, hold));
+            }
+        return list.OrderBy(c => Array.IndexOf(CalloutOrder, c.Target)).ToArray();
+    }
+
     public static string Folder
     {
         get
@@ -472,7 +633,9 @@ public class Profile
         p.Mouse ??= new();
         p.Processes ??= new();
         if (string.IsNullOrWhiteSpace(p.Name)) p.Name = "Shared Profile";
-        // a shared copy is its own profile: it must not replace (or be refreshed as) one of the built-in schemes
+        // a shared copy is its own profile: it must not replace (or be refreshed as) one of the built-in schemes,
+        // but it keeps that scheme's labels
+        if (p.BaseLayout == GtaLayoutId.Custom) p.BaseLayout = p.LayoutId;
         p.LayoutId = GtaLayoutId.Custom;
         return p;
     }
@@ -517,12 +680,17 @@ public class Profile
                     dirty = true;
                 }
                 dirty |= p.AddFocusBindOnce(); // keeps the user's own edits: only adds Caps = Focus
+                if (p.LayoutId == GtaLayoutId.Custom && p.BaseLayout == GtaLayoutId.Custom && p.Bindings.Count > 0)
+                {
+                    p.BaseLayout = p.GuessBaseLayout(); // custom profiles from before BaseLayout existed
+                    dirty = true;
+                }
                 // two files holding the same name (e.g. one copied or renamed in Explorer): keep both, tell them apart
                 if (list.Any(x => string.Equals(x.Name, p.Name, StringComparison.OrdinalIgnoreCase)))
                 {
                     var baseName = p.Name; int n = 2;
                     while (list.Any(x => string.Equals(x.Name, p.Name, StringComparison.OrdinalIgnoreCase))) p.Name = $"{baseName} ({n++})";
-                    if (p.LayoutId != GtaLayoutId.Custom) p.LayoutId = GtaLayoutId.Custom; // only one copy can be the built-in scheme
+                    if (p.LayoutId != GtaLayoutId.Custom) { p.BaseLayout = p.LayoutId; p.LayoutId = GtaLayoutId.Custom; } // only one copy can be the built-in scheme
                     dirty = true;
                 }
                 if (dirty) try { p.Save(); } catch { }

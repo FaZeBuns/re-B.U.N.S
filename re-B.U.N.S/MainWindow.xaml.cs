@@ -329,7 +329,9 @@ public partial class MainWindow : Window
         "Melee",
         "Land / Water Vehicles",
         "Aircraft",
-        "Bicycle"
+        "Bicycle",
+        "Swimming",
+        "Parachute"
     };
 
     readonly List<(string Name, Ellipse Dot, TextBlock Label)> _previewRows = new();
@@ -452,6 +454,15 @@ public partial class MainWindow : Window
     void CycleScheme(int delta)
     {
         int total = Profile.GtaLayouts.Length;
+        if (_cur != null && _cur.LayoutId == GtaLayoutId.Custom)
+        {
+            // a custom profile keeps its binds: the arrows pick which in-game scheme it's made for (its labels)
+            int at = (int)_cur.SchemeId;
+            _cur.BaseLayout = (GtaLayoutId)(((at - 1 + delta + total) % total) + 1);
+            _lastJson = "";
+            Changed();
+            return;
+        }
         int cur = _cur?.LayoutId is not null and not GtaLayoutId.Custom
             ? (int)_cur.LayoutId
             : 1;
@@ -541,7 +552,7 @@ public partial class MainWindow : Window
 
     void ShowLayoutPickerDialog()
     {
-        var curId = _cur?.LayoutId ?? GtaLayoutId.ReBuns;
+        var curId = _cur?.SchemeId ?? GtaLayoutId.ReBuns;
         var dlg = new GtaLayoutWindow(curId) { Owner = this };
         if (dlg.ShowDialog() == true)
             SelectOrCreateGtaLayout(dlg.SelectedLayout, dlg.ResetRequested);
@@ -576,12 +587,13 @@ public partial class MainWindow : Window
 
     void UpdateSchemeHeader()
     {
-        var curId = _cur?.LayoutId ?? GtaLayoutId.Custom;
+        var curId = _cur?.SchemeId ?? GtaLayoutId.Custom;
         var info = Profile.GtaLayouts.FirstOrDefault(x => x.Id == curId);
         if (info != null)
         {
             SchemeNameText.Text = info.SchemeName;
-            SchemeIndexText.Text = $"{info.Index}  /  {Profile.GtaLayouts.Length}";
+            // a custom profile shows the game scheme it follows, marked as custom
+            SchemeIndexText.Text = _cur?.LayoutId == GtaLayoutId.Custom ? "Custom" : $"{info.Index}  /  {Profile.GtaLayouts.Length}";
         }
         else
         {
@@ -939,9 +951,9 @@ public partial class MainWindow : Window
 
     CalloutSpec GetCalloutSpec(CalloutRowUI ui)
     {
-        var curId = _cur?.LayoutId ?? GtaLayoutId.Default;
-        var info = Profile.GtaLayouts.FirstOrDefault(x => x.Id == curId) ?? Profile.GtaLayouts[0];
-        var sideList = info.Callouts.Where(c => c.IsLeft == ui.IsLeft).ToArray();
+        // the game's labels for this profile's scheme in the previewed scenario
+        var sideList = Profile.CalloutsFor(_cur?.SchemeId ?? GtaLayoutId.Default, _activeScenarioName)
+            .Where(c => c.IsLeft == ui.IsLeft).ToArray();
         return ui.SlotIndex < sideList.Length ? sideList[ui.SlotIndex] : null;
     }
 
@@ -1345,44 +1357,13 @@ public partial class MainWindow : Window
         return keys.Count == 0 ? "—" : string.Join(" / ", keys.Take(3));
     }
 
-    static readonly System.Text.RegularExpressions.Regex NoteButtonSuffix =
-        new(@"\s*\((?:LB|RB|LT|RT|LS|RS|L3|R3|A|B|X|Y|Back|Start|D-[^)]*|LS [^)]*|RS [^)]*|R-Stick|L-Stick)\b[^)]*\)\s*$",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-    static readonly System.Text.RegularExpressions.Regex StickDirWord =
-        new(@"\s+(?:Forward|Back|Backward|Left|Right|Up|Down)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-
-    /// <summary>What a callout button does in the previewed scenario. On Foot keeps the game's own labels; the other
-    /// scenarios read the notes of the binds active there. Unbound = nothing on that button in this scenario.</summary>
+    /// <summary>A callout's labels are the game's own for the scheme + scenario (see Profile.CalloutsFor). The row is dimmed
+    /// when nothing is bound to that button in this scenario.</summary>
     (string Tap, string Hold, bool Unbound) CalloutLabels(CalloutSpec spec)
     {
-        var binds = ScenarioBinds();
         var targets = CalloutTargets(spec.Target);
-        bool bound = binds.Any(b => targets.Contains(b.Target)) || (targets.Length == 4 && MouseDrivesCallout(spec.Target));
-        if (string.Equals(_activeScenarioName, "On Foot", StringComparison.OrdinalIgnoreCase))
-            return (spec.TapLabel, spec.HoldLabel, !bound);
-        if (targets.Length == 4 && MouseDrivesCallout(spec.Target) && !binds.Any(b => targets.Contains(b.Target)))
-            return ("LOOK", null, false);
-
-        // this scenario's own binds first, and menu keys (Enter = Accept, Backspace = Cancel ...) last, so A reads RUN, not ACCEPT
-        static bool MenuKey(Binding b) => b.Input is "Return" or "Back" or "Escape" or "Oemcomma";
-        var notes = binds.Where(b => targets.Contains(b.Target) && !string.IsNullOrWhiteSpace(b.Note))
-            .OrderBy(b => IsAllScenario(b)).ThenBy(MenuKey)
-            .Select(b => b.Note.Trim()).ToList();
-        if (notes.Count == 0) return (bound ? spec.TapLabel : "NOT BOUND", null, !bound);
-
-        string note = notes[0];
-        string tap = note, hold = null;
-        var m = System.Text.RegularExpressions.Regex.Match(note, @"^Tap:\s*(.+?)\s*·\s*Hold:\s*(.+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (m.Success) { tap = m.Groups[1].Value; hold = m.Groups[2].Value; }
-        string Clean(string s)
-        {
-            s = NoteButtonSuffix.Replace(s, "");
-            if (targets.Length == 4) s = StickDirWord.Replace(s, ""); // "Steer Left" -> "STEER"
-            return s.Trim().ToUpperInvariant();
-        }
-        tap = Clean(tap);
-        if (hold != null) hold = Clean(hold);
-        return (string.IsNullOrEmpty(tap) ? spec.TapLabel : tap, string.IsNullOrEmpty(hold) ? null : hold, false);
+        bool bound = ScenarioBinds().Any(b => targets.Contains(b.Target)) || (targets.Length == 4 && MouseDrivesCallout(spec.Target));
+        return (spec.TapLabel, spec.HoldLabel, !bound);
     }
 
     void RefreshPadLabels()
@@ -1410,6 +1391,8 @@ public partial class MainWindow : Window
         foreach (var ui in _calloutRows)
         {
             var spec = GetCalloutSpec(ui);
+            // scenarios use fewer buttons than On Foot (Melee has 8): hide the spare rows
+            ui.RowBorder.Visibility = spec == null ? Visibility.Collapsed : Visibility.Visible;
             if (spec == null) continue;
 
             // long PS names (SHARE / OPT) don't fit the round callout badge: use the button's icon
@@ -1425,6 +1408,11 @@ public partial class MainWindow : Window
             if (spec.HoldLabel == null)
             {
                 label = spec.TapLabel;
+            }
+            else if (spec.TapLabel == null)
+            {
+                label = $"◎ {spec.HoldLabel}"; // hold-only (e.g. Partner Menu)
+                showHoldRing = true;
             }
             else
             {
@@ -1464,17 +1452,16 @@ public partial class MainWindow : Window
         AddKeyBtn.IsEnabled = _sel != PadTarget.None && _cur != null;
         if (_sel == PadTarget.None || _cur == null) return;
 
-        var curId = _cur.LayoutId == GtaLayoutId.Custom ? GtaLayoutId.Default : _cur.LayoutId;
-        var schemeInfo = Profile.GtaLayouts.FirstOrDefault(x => x.Id == curId) ?? Profile.GtaLayouts[0];
-        var matchSpec = schemeInfo.Callouts.FirstOrDefault(c => c.Target == _sel);
+        var curId = _cur.SchemeId;
+        var matchSpec = Profile.CalloutsFor(curId, _activeScenarioName).FirstOrDefault(c => c.Target == _sel);
         var glyph = ControllerNames.Glyph(_sel, _controllerType);
 
         SelName.Text = matchSpec != null
-            ? ControllerNames.FormatLabel(matchSpec.HoldLabel != null ? $"{matchSpec.TapLabel}  /  ◎ {matchSpec.HoldLabel}  [{glyph}]" : $"{matchSpec.TapLabel}  [{glyph}]", _controllerType)
+            ? ControllerNames.FormatLabel(matchSpec.HoldLabel != null ? (matchSpec.TapLabel == null ? $"◎ {matchSpec.HoldLabel}  [{glyph}]" : $"{matchSpec.TapLabel}  /  ◎ {matchSpec.HoldLabel}  [{glyph}]") : $"{matchSpec.TapLabel}  [{glyph}]", _controllerType)
             : $"Controller: {ControllerNames.ButtonName(_sel, _controllerType)}";
 
         var matching = _cur.Bindings.Where(b => b.Target == _sel).ToList();
-        SelSub.Text = matchSpec?.HoldLabel != null
+        SelSub.Text = matchSpec?.HoldLabel != null && matchSpec.TapLabel != null
             ? ControllerNames.FormatLabel($"Tap key = {matchSpec.TapLabel}  ·  Hold key = {matchSpec.HoldLabel} (or bind a dedicated Double-Tap / Long-Hold key below):", _controllerType)
             : $"{matching.Count} keyboard/mouse binding(s) assigned:";
 
@@ -1563,7 +1550,7 @@ public partial class MainWindow : Window
 
     static readonly string[] AllScenarioOptions =
     {
-        "All", "On Foot", "Land / Water Vehicles", "Melee", "Aiming", "Aircraft", "Bicycle"
+        "All", "On Foot", "Land / Water Vehicles", "Melee", "Aiming", "Aircraft", "Bicycle", "Swimming", "Parachute"
     };
 
     // ================= Tab 4: All Bindings Grid =================
@@ -2059,7 +2046,7 @@ public partial class MainWindow : Window
     void New_Click(object s, RoutedEventArgs e)
     {
         var name = AskProfileName("New Profile", "Name your new profile:", UniqueName("Custom Profile"), okText: "CREATE");
-        if (name != null) AddProfile(new Profile { Name = name });
+        if (name != null) AddProfile(new Profile { Name = name, BaseLayout = _cur?.SchemeId ?? GtaLayoutId.Default });
     }
 
     void Dup_Click(object s, RoutedEventArgs e)
@@ -2073,7 +2060,7 @@ public partial class MainWindow : Window
         if (name == null) return;
         SyncProfile();
         var c = src.Clone();
-        c.LayoutId = GtaLayoutId.Custom;
+        c.BaseLayout = src.SchemeId; // keeps the labels of the scheme it came from
         c.Name = name;
         AddProfile(c);
     }
@@ -2128,7 +2115,7 @@ public partial class MainWindow : Window
 
     void ResetGta_Click(object s, RoutedEventArgs e)
     {
-        var id = (_cur?.LayoutId is not null and not GtaLayoutId.Custom) ? _cur.LayoutId : GtaLayoutId.Default;
+        var id = _cur?.SchemeId ?? GtaLayoutId.Default;
         var info = Profile.GtaLayouts.FirstOrDefault(x => x.Id == id) ?? Profile.GtaLayouts[0];
         if (MessageBox.Show($"Restore Control Scheme '{info.SchemeName} ({info.Index}/3)' back to its default GTA 6 keybinds?",
             "Restore Default", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
