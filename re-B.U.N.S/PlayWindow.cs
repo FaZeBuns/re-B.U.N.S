@@ -89,7 +89,6 @@ public sealed class PlayWindow : Window
             Closed += (_, _) => boost.Stop();
             Perf.BoostChildren(Environment.ProcessId);
             _ = LogVideoSupportAsync();
-            GoNew();
             var s = _web.CoreWebView2.Settings;
             s.AreBrowserAcceleratorKeysEnabled = false; // F5 / Ctrl+R / Ctrl+zoom must not reload or zoom the game
             s.IsStatusBarEnabled = false;
@@ -103,7 +102,7 @@ public sealed class PlayWindow : Window
             // links that open new windows (sign-in pop-ups) stay in this window
             _web.CoreWebView2.NewWindowRequested += (_, a) => { a.Handled = true; _web.CoreWebView2.Navigate(a.Uri); };
         };
-        _web.Source = new Uri("about:blank"); // starts the browser; GoNew() below opens the real page
+        _web.Source = new Uri(Url);
         Content = _web;
 
         PreviewKeyDown += (_, e) =>
@@ -126,17 +125,8 @@ public sealed class PlayWindow : Window
     }
 
     bool _newFailed;
-    /// <summary>Opens the new client with the Referer the old page's own forward would send.</summary>
-    void GoNew()
-    {
-        try
-        {
-            var env = _web.CoreWebView2.Environment;
-            var req = env.CreateWebResourceRequest(NewUrl, "GET", null, "Referer: https://www.xbox.com/\r\n");
-            _web.CoreWebView2.NavigateWithWebResourceRequest(req);
-        }
-        catch (Exception ex) { PromptLog.Write("Could not open play.xbox.com directly", ex); _web.CoreWebView2.Navigate(NewUrl); }
-    }
+    /// <summary>Opens the entry page, which forwards to the new client (play.xbox.com). A bare visit to play.xbox.com is denied or leaves a grey window.</summary>
+    void GoNew() => _web.CoreWebView2.Navigate(Url);
 
     int _oldReloads;
     static bool IsOldEntryPage(string uri)
