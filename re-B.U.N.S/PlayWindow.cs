@@ -180,7 +180,16 @@ public sealed class PlayWindow : Window
         {
             await System.Threading.Tasks.Task.Delay(2500); // let the page settle
             const string js = @"(async()=>{const out={};const c={h264:'video/mp4; codecs=""avc1.640028""',h265:'video/mp4; codecs=""hev1.1.6.L120.B0""',vp9:'video/webm; codecs=""vp09.00.40.08""',av1:'video/mp4; codecs=""av01.0.08M.08""'};for(const k in c){try{const r=await navigator.mediaCapabilities.decodingInfo({type:'media-source',video:{contentType:c[k],width:1920,height:1080,bitrate:12000000,framerate:60}});out[k]=(r.supported?(r.powerEfficient?'hardware':'software'):'unsupported')+(r.smooth?'':' (not smooth)');}catch(e){out[k]='error';}}return JSON.stringify(out);})()";
-            string res = await _web.CoreWebView2.ExecuteScriptAsync(js);
+            // ExecuteScriptAsync can't wait for a promise (it returns {}): evaluate through the DevTools protocol instead
+            string res;
+            try
+            {
+                string raw = await _web.CoreWebView2.CallDevToolsProtocolMethodAsync("Runtime.evaluate",
+                    System.Text.Json.JsonSerializer.Serialize(new { expression = js, awaitPromise = true, returnByValue = true }));
+                using var rd = System.Text.Json.JsonDocument.Parse(raw);
+                res = rd.RootElement.GetProperty("result").TryGetProperty("value", out var v) ? v.GetString() : "no result";
+            }
+            catch (Exception ex) { res = "check failed: " + ex.Message; }
             string gpu = "";
             try
             {
@@ -192,7 +201,7 @@ public sealed class PlayWindow : Window
                           ", rasterization=" + (fs.TryGetProperty("rasterization", out var ra) ? ra.GetString() : "?");
             }
             catch { /* the page target has no SystemInfo domain on some runtimes: the codec check above still tells enough */ }
-            PromptLog.Write("Browser video decoding (1080p60): " + res.Trim('"').Replace("\\\"", "\"") + gpu);
+            PromptLog.Write("Browser video decoding (1080p60): " + res + gpu);
         }
         catch (Exception ex) { PromptLog.Write("Could not check the browser's video decoding", ex); }
     }
