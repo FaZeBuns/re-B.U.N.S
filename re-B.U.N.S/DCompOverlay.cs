@@ -124,7 +124,24 @@ sealed class DCompOverlay : IDisposable
         s.Visual.SetOffsetY((float)((cy - s.H / 2) * Ppd - OriginY));
     }
 
-    public void Commit() { try { _dc?.Commit(); } catch { } }
+    bool _commitLogged;
+    public void Commit()
+    {
+        try { _dc?.Commit(); }
+        catch (Exception ex) { if (!_commitLogged) { _commitLogged = true; PromptLog.Write("Low-latency overlay: commit failed", ex); } Broken = true; }
+    }
+
+    /// <summary>Set when a commit failed or the GPU device was lost; the owner should rebuild the overlay.</summary>
+    public bool Broken;
+
+    /// <summary>Periodic upkeep: re-asserts topmost (the game window may have been raised above us) and checks the GPU device.</summary>
+    public void Upkeep()
+    {
+        if (Hwnd == IntPtr.Zero) return;
+        OvNative.SetWindowPos(Hwnd, OvNative.HWND_TOPMOST, 0, 0, 0, 0, 0x1 | 0x2 | OvNative.SWP_NOACTIVATE); // NOSIZE | NOMOVE
+        try { _dc.CheckDeviceState(out var ok); if (!ok) { Broken = true; PromptLog.Write("Low-latency overlay: GPU device lost; rebuilding"); } }
+        catch (Exception ex) { Broken = true; PromptLog.Write("Low-latency overlay: device check failed", ex); }
+    }
 
     void ClearSprites()
     {
@@ -145,7 +162,7 @@ sealed class DCompOverlay : IDisposable
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         var o = TryCreate(new Drw.Rectangle(100, 100, 900, 500));
         if (o == null) { PromptLog.Write("selftest: overlay failed"); app.Shutdown(1); return; }
-        o.SetCaptureVisible(true);
+        o.SetCaptureVisible(Environment.GetCommandLineArgs().Length > 2);
         var badges = new List<FrameworkElement>();
         foreach (var k in new[] { "E", "Space", "F" }) badges.Add(KeyIcons.Build(new[] { k }, 44, false, 1.0, false));
         o.SetBadges(badges);

@@ -1675,7 +1675,7 @@ public sealed class PromptOverlayWindow : Window
     readonly List<Motion> _motion = new();
 
     static double NowMs() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; // same clock as capture stamps
-    double _lastFrameMs;
+    double _lastFrameMs, _lastUpkeepMs;
     bool _animating;
     // Label motion = critically damped spring toward the icon position extrapolated to "now" (with the icon's velocity
     // fed forward), so the label's speed changes smoothly instead of jumping at every new stream frame.
@@ -2047,6 +2047,11 @@ public sealed class PromptOverlayWindow : Window
             if (Math.Abs(px - m.X) > 0.2 || Math.Abs(py - m.Y) > 0.2 || Math.Abs(m.U) + Math.Abs(m.W) > 0.002 || age < 150) moving = true;
         }
         EnsureView(new WindowInteropHelper(this).Handle);
+        if (_dc != null && now - _lastUpkeepMs > 500)
+        {
+            _lastUpkeepMs = now; _dc.Upkeep();
+            if (_dc.Broken) { _dc.Dispose(); _dc = null; _layoutSig = null; _lastSig = null; _viewDip = Rect.Empty; return; }
+        }
         if (_dc != null) { for (int i = 0; i < _motion.Count; i++) _dc.Place(i, _motion[i].X, _motion[i].Y); _dc.Commit(); }
         if (!moving) StopAnimating(); // idle: no per-frame work while labels sit still
     }
