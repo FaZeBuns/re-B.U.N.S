@@ -259,9 +259,10 @@
                                     <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
                                         <Button Content="🎮  OPEN 4-PRESET COMPARISON" Click="OpenLayoutPicker_Click" FontWeight="Bold"/>
                                         <Button Content="🔄  RESTORE CURRENT SCHEME DEFAULT" Click="ResetGta_Click"/>
-                                        <UniformGrid Columns="3" Margin="0,4,0,2">
-                                            <Button Content="+ Custom" Click="New_Click"/>
-                                            <Button Content="Clone" Click="Dup_Click"/>
+                                        <UniformGrid Columns="4" Margin="0,4,0,2">
+                                            <Button Content="+ New" Click="New_Click" ToolTip="Create an empty profile and name it"/>
+                                            <Button Content="Rename" Click="Rename_Click" ToolTip="Rename the selected profile (or double-click it in the list)"/>
+                                            <Button Content="Clone" Click="Dup_Click" ToolTip="Copy the selected profile under a new name"/>
                                             <Button Content="Delete" Click="Del_Click"/>
                                         </UniformGrid>
                                         <TextBlock Text="SHARE PROFILES" Foreground="{StaticResource Accent}" FontWeight="Bold" FontSize="11" Margin="0,8,0,2"/>
@@ -272,7 +273,8 @@
                                         <Button Content="📂  OPEN PROFILES FOLDER" Click="Folder_Click"/>
                                     </StackPanel>
                                     <ListBox x:Name="ProfileList" Background="#1E0E26" BorderBrush="#5A3366" BorderThickness="1" Foreground="{StaticResource Fg}"
-                                             SelectionChanged="ProfileList_SelectionChanged" DisplayMemberPath="Name" FontSize="13"/>
+                                             SelectionChanged="ProfileList_SelectionChanged" MouseDoubleClick="ProfileList_MouseDoubleClick"
+                                             DisplayMemberPath="Name" FontSize="13" ToolTip="Double-click a profile to rename it"/>
                                 </DockPanel>
                             </Border>
                             <Border Grid.Column="1" Background="#2A1435" BorderBrush="#6D437A" BorderThickness="1" CornerRadius="8" Padding="18">

@@ -2014,15 +2014,108 @@ public partial class MainWindow : Window
 
     void AddProfile(Profile p)
     {
-        while (_profiles.Any(x => x.Name == p.Name)) p.Name += " (2)";
+        // a new profile must not take another profile's name or file (files can be renamed in Explorer)
+        var baseName = p.Name; int n = 2;
+        while (_profiles.Any(x => string.Equals(x.Name, p.Name, StringComparison.OrdinalIgnoreCase) ||
+                                  string.Equals(x.FilePath, p.NameFilePath, StringComparison.OrdinalIgnoreCase)))
+            p.Name = $"{baseName} ({n++})";
+        p.SourceFile = null;
         p.Save();
         _profiles.Add(p);
         ProfileList.Items.Refresh();
         ProfileList.SelectedItem = p;
     }
 
-    void New_Click(object s, RoutedEventArgs e) => AddProfile(new Profile { Name = "Custom Profile" });
-    void Dup_Click(object s, RoutedEventArgs e) { if (_cur != null) { var c = _cur.Clone(); c.LayoutId = GtaLayoutId.Custom; c.Name += " Copy"; AddProfile(c); } }
+    // ---- Profile names ----
+    bool IsBuiltInPreset(Profile p) => p.LayoutId != GtaLayoutId.Custom &&
+        Profile.GtaLayouts.Any(x => x.Id == p.LayoutId && string.Equals(x.ProfileName, p.Name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Why <paramref name="name"/> can't be used (or null). Names become file names, so two names that
+    /// map to the same file clash too.</summary>
+    string ProfileNameError(string name, Profile renaming)
+    {
+        if (name.Length > NameDialog.MaxLength) return $"Keep it under {NameDialog.MaxLength} characters.";
+        if (Profile.GtaLayouts.Any(x => string.Equals(x.ProfileName, name, StringComparison.OrdinalIgnoreCase)))
+            return "That's a built-in scheme's name. Pick another.";
+        var file = new Profile { Name = name }.NameFilePath;
+        var clash = _profiles.FirstOrDefault(p => !ReferenceEquals(p, renaming) &&
+            (string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase) || string.Equals(p.FilePath, file, StringComparison.OrdinalIgnoreCase)));
+        return clash != null ? $"You already have a profile called '{clash.Name}'." : null;
+    }
+
+    string AskProfileName(string title, string prompt, string initial, Profile renaming = null, string okText = "SAVE")
+    {
+        var dlg = new NameDialog(title, prompt, initial, okText) { Owner = this, Validate = n => ProfileNameError(n, renaming) };
+        return dlg.ShowDialog() == true ? dlg.Value : null;
+    }
+
+    string UniqueName(string baseName)
+    {
+        string n = baseName; int i = 2;
+        while (ProfileNameError(n, null) != null) n = $"{baseName} ({i++})";
+        return n;
+    }
+
+    void New_Click(object s, RoutedEventArgs e)
+    {
+        var name = AskProfileName("New Profile", "Name your new profile:", UniqueName("Custom Profile"), okText: "CREATE");
+        if (name != null) AddProfile(new Profile { Name = name });
+    }
+
+    void Dup_Click(object s, RoutedEventArgs e)
+    {
+        if (_cur != null) CloneWithName(_cur, $"Copy of '{_cur.Name}'. Name it:");
+    }
+
+    void CloneWithName(Profile src, string prompt)
+    {
+        var name = AskProfileName("Clone Profile", prompt, UniqueName(src.Name + " Copy"), okText: "CREATE");
+        if (name == null) return;
+        SyncProfile();
+        var c = src.Clone();
+        c.LayoutId = GtaLayoutId.Custom;
+        c.Name = name;
+        AddProfile(c);
+    }
+
+    void Rename_Click(object s, RoutedEventArgs e) => RenameProfile(_cur);
+
+    void ProfileList_MouseDoubleClick(object s, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if ((e.OriginalSource as DependencyObject) is { } d && ItemsControl.ContainerFromElement(ProfileList, d) is ListBoxItem { DataContext: Profile p })
+            RenameProfile(p);
+    }
+
+    void RenameProfile(Profile p)
+    {
+        if (p == null) return;
+        if (IsBuiltInPreset(p))
+        {
+            // the built-in schemes are found by their name; renaming one would just bring the original back
+            CloneWithName(p, $"'{p.Name}' is a built-in scheme, so it keeps its name. Make your own named copy of it:");
+            return;
+        }
+        var name = AskProfileName("Rename Profile", $"New name for '{p.Name}':", p.Name, renaming: p);
+        if (name == null || name == p.Name) return;
+
+        if (ReferenceEquals(p, _cur)) SyncProfile();
+        var oldFile = p.FilePath;
+        p.Name = name;
+        p.SourceFile = null; // the file follows the new name
+        try
+        {
+            p.Save();
+            if (!string.Equals(oldFile, p.FilePath, StringComparison.OrdinalIgnoreCase)) File.Delete(oldFile);
+        }
+        catch (Exception ex) { MessageBox.Show("Couldn't save the renamed profile: " + ex.Message, "re-B.U.N.S", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        if (ReferenceEquals(p, _cur))
+        {
+            AppSettings.Instance.LastSelectedProfile = p.Name;
+            AppSettings.Instance.Save();
+            _lastJson = "";
+        }
+        ProfileList.Items.Refresh();
+    }
     void Del_Click(object s, RoutedEventArgs e)
     {
         if (_cur == null || MessageBox.Show($"Delete profile '{_cur.Name}'?", "re-B.U.N.S", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;

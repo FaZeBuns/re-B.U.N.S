@@ -430,11 +430,28 @@ public class Profile
         }
     }
 
-    public string FilePath => Path.Combine(Folder, string.Join("_", Name.Split(Path.GetInvalidFileNameChars())) + ".json");
+    /// <summary>The file this profile was loaded from / last saved to. Saving and deleting use it, so a profile whose
+    /// file name doesn't match its name (e.g. renamed in Explorer) still saves back to its own file.</summary>
+    [JsonIgnore] public string SourceFile { get; set; }
 
-    public void Save() => File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Json));
+    /// <summary>Where a profile with this name is saved when it has no file yet (new, cloned, imported, renamed).</summary>
+    public string NameFilePath => Path.Combine(Folder, string.Join("_", Name.Split(Path.GetInvalidFileNameChars())) + ".json");
 
-    public static Profile Load(string path) => JsonSerializer.Deserialize<Profile>(File.ReadAllText(path), Json);
+    public string FilePath => SourceFile ?? NameFilePath;
+
+    public void Save()
+    {
+        var path = FilePath;
+        File.WriteAllText(path, JsonSerializer.Serialize(this, Json));
+        SourceFile = path;
+    }
+
+    public static Profile Load(string path)
+    {
+        var p = JsonSerializer.Deserialize<Profile>(File.ReadAllText(path), Json);
+        if (p != null) p.SourceFile = path;
+        return p;
+    }
 
     public Profile Clone() => JsonSerializer.Deserialize<Profile>(JsonSerializer.Serialize(this, Json), Json);
 
@@ -500,6 +517,14 @@ public class Profile
                     dirty = true;
                 }
                 dirty |= p.AddFocusBindOnce(); // keeps the user's own edits: only adds Caps = Focus
+                // two files holding the same name (e.g. one copied or renamed in Explorer): keep both, tell them apart
+                if (list.Any(x => string.Equals(x.Name, p.Name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var baseName = p.Name; int n = 2;
+                    while (list.Any(x => string.Equals(x.Name, p.Name, StringComparison.OrdinalIgnoreCase))) p.Name = $"{baseName} ({n++})";
+                    if (p.LayoutId != GtaLayoutId.Custom) p.LayoutId = GtaLayoutId.Custom; // only one copy can be the built-in scheme
+                    dirty = true;
+                }
                 if (dirty) try { p.Save(); } catch { }
                 list.Add(p);
             }
