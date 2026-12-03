@@ -18,6 +18,8 @@ namespace ReBuns;
 public sealed class PlayWindow : Window
 {
     public const string Url = "https://www.xbox.com/play";
+    /// <summary>The new client. Opened as if followed from the www.xbox.com play page (a bare visit loops on /_external/init and is denied).</summary>
+    public const string NewUrl = "https://play.xbox.com/";
 
     static PlayWindow _current;
     static IntPtr _hwnd;
@@ -87,6 +89,7 @@ public sealed class PlayWindow : Window
             Closed += (_, _) => boost.Stop();
             Perf.BoostChildren(Environment.ProcessId);
             _ = LogVideoSupportAsync();
+            GoNew();
             var s = _web.CoreWebView2.Settings;
             s.AreBrowserAcceleratorKeysEnabled = false; // F5 / Ctrl+R / Ctrl+zoom must not reload or zoom the game
             s.IsStatusBarEnabled = false;
@@ -100,7 +103,7 @@ public sealed class PlayWindow : Window
             // links that open new windows (sign-in pop-ups) stay in this window
             _web.CoreWebView2.NewWindowRequested += (_, a) => { a.Handled = true; _web.CoreWebView2.Navigate(a.Uri); };
         };
-        _web.Source = new Uri(Url);
+        _web.Source = new Uri("about:blank"); // starts the browser; GoNew() below opens the real page
         Content = _web;
 
         PreviewKeyDown += (_, e) =>
@@ -122,6 +125,19 @@ public sealed class PlayWindow : Window
         _current = this;
     }
 
+    bool _newFailed;
+    /// <summary>Opens the new client with the Referer the old page's own forward would send.</summary>
+    void GoNew()
+    {
+        try
+        {
+            var env = _web.CoreWebView2.Environment;
+            var req = env.CreateWebResourceRequest(NewUrl, "GET", null, "Referer: https://www.xbox.com/\r\n");
+            _web.CoreWebView2.NavigateWithWebResourceRequest(req);
+        }
+        catch (Exception ex) { PromptLog.Write("Could not open play.xbox.com directly", ex); _web.CoreWebView2.Navigate(NewUrl); }
+    }
+
     int _oldReloads;
     static bool IsOldEntryPage(string uri)
     {
@@ -135,7 +151,23 @@ public sealed class PlayWindow : Window
     {
         try
         {
-            if (!IsOldEntryPage(_web.CoreWebView2.Source)) { if (_web.CoreWebView2.Source.Contains("play.xbox.com")) _oldReloads = 0; return; }
+            if (!IsOldEntryPage(_web.CoreWebView2.Source))
+            {
+                if (_web.CoreWebView2.Source.StartsWith("https://play.xbox.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    _oldReloads = 0;
+                    await System.Threading.Tasks.Task.Delay(1500);
+                    string t = "";
+                    try { t = await _web.CoreWebView2.ExecuteScriptAsync("document.body ? document.body.innerText.slice(0,200) : ''"); } catch { }
+                    if (!_newFailed && t.Contains("Access Denied", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _newFailed = true; // direct open refused: go the long way (the old page forwards to the new one)
+                        PromptLog.Write("play.xbox.com said Access Denied; going through www.xbox.com/play instead");
+                        _web.CoreWebView2.Navigate(Url);
+                    }
+                }
+                return;
+            }
             await System.Threading.Tasks.Task.Delay(6000); // give the page its own chance to forward to the new client
             if (_web.CoreWebView2 == null || !IsOldEntryPage(_web.CoreWebView2.Source)) return;
             string text = "";
@@ -143,7 +175,7 @@ public sealed class PlayWindow : Window
             if (_oldReloads >= 3) { PromptLog.Write("Still on the old Xbox play page after 3 reloads: " + text); return; }
             _oldReloads++;
             PromptLog.Write($"Old Xbox play page ({_web.CoreWebView2.Source}); reload {_oldReloads}. Page said: {text}");
-            _web.CoreWebView2.Navigate(Url);
+            GoNew();
         }
         catch { }
     }
