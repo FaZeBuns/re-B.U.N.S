@@ -1339,7 +1339,7 @@ public sealed class PromptDetector : IDisposable
         else
             // each candidate is independent: spread them over a few threads (scan time was 150-270 ms in busy scenes)
             System.Threading.Tasks.Parallel.ForEach(cands,
-                new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 2, 4) },
+                new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount - 2, 2, 8) },
                 () => new MatchBuf(), (c, _, buf) => { MatchOne(c.Box, c.RawOnly, thr, buf); return buf; }, b => b.Res.Dispose());
     }
 
