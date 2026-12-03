@@ -17,7 +17,8 @@ namespace ReBuns;
 /// </summary>
 public sealed class PlayWindow : Window
 {
-    public const string Url = "https://www.xbox.com/play";
+    /// <summary>The new web client. www.xbox.com/play is the older page (a different, worse client), so it is never used.</summary>
+    public const string Url = "https://play.xbox.com/";
 
     static PlayWindow _current;
     static IntPtr _hwnd;
@@ -94,6 +95,15 @@ public sealed class PlayWindow : Window
             s.AreDefaultContextMenusEnabled = false;
             // the page's own "fullscreen" button: the window already is; just keep the video filling it
             _web.CoreWebView2.ContainsFullScreenElementChanged += (_, _) => { if (!IsFullscreen) SetFullscreen(true); };
+            // the old client lives on www.xbox.com/<locale>/play: send those entry pages to the new one instead
+            _web.CoreWebView2.NavigationStarting += (_, a) =>
+            {
+                var go = NewClientUrl(a.Uri);
+                if (go == null) return;
+                a.Cancel = true;
+                PromptLog.Write("Redirecting the old Xbox play page to the new one: " + a.Uri + " -> " + go);
+                _web.CoreWebView2.Navigate(go);
+            };
             // links that open new windows (sign-in pop-ups) stay in this window
             _web.CoreWebView2.NewWindowRequested += (_, a) => { a.Handled = true; _web.CoreWebView2.Navigate(a.Uri); };
         };
@@ -117,6 +127,20 @@ public sealed class PlayWindow : Window
             MonitorChanged?.Invoke();
         };
         _current = this;
+    }
+
+    /// <summary>The new client's address for an old-client entry page (www.xbox.com/[locale/]play, its console list and console launch pages), else null.</summary>
+    static string NewClientUrl(string uri)
+    {
+        if (!Uri.TryCreate(uri, UriKind.Absolute, out var u) || !u.Host.Equals("www.xbox.com", StringComparison.OrdinalIgnoreCase)) return null;
+        var parts = u.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries).ToList();
+        if (parts.Count > 0 && parts[0].Length is 2 or 5 && (parts[0].Length == 2 || parts[0][2] == '-')) parts.RemoveAt(0); // locale like en-CA
+        if (parts.Count == 0 || !parts[0].Equals("play", StringComparison.OrdinalIgnoreCase)) return null;
+        if (parts.Count == 1) return Url;
+        if (parts.Count == 2 && parts[1].Equals("consoles", StringComparison.OrdinalIgnoreCase)) return "https://play.xbox.com/remoteplay";
+        if (parts.Count == 4 && parts[1].Equals("consoles", StringComparison.OrdinalIgnoreCase) && parts[2].Equals("launch", StringComparison.OrdinalIgnoreCase))
+            return "https://play.xbox.com/remoteplay/" + parts[3];
+        return null; // game pages etc.: leave as they are
     }
 
     /// <summary>
