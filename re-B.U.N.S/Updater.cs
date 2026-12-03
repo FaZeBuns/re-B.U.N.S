@@ -65,7 +65,8 @@ public class AppSettings
     public bool StreamStats { get; set; } = false;       // frame-rate / dropped-frame readout on the Xbox window
     public double RecoilPull { get; set; } = 0;          // % of full stick pulled down on the look stick while firing
     public bool OverlayReadText { get; set; } = false;   // read the prompt's words next to each icon (Windows OCR)
-    public bool OverlayShowText { get; set; } = true;    // show those words under the label
+    public bool OverlayDetectByText { get; set; } = false; // also find prompts by their words when the icon isn't recognised
+    public Dictionary<string, Dictionary<string, int>> PromptWords { get; set; } = new(); // prompt words -> button -> times seen together
     public bool StreamAutoSharpen { get; set; } = true;   // sharpen dark scenes less (compression noise shows there)
     public double StreamBrightness { get; set; } = 0;     // -50..50 (%)
     public double StreamContrast { get; set; } = 0;
@@ -121,7 +122,9 @@ public class AppSettings
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            string json;
+            lock (PromptWords) json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(FilePath, json);
         }
         catch { }
     }
