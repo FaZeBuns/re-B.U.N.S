@@ -169,6 +169,24 @@ public partial class MainWindow
         });
         c.Children.Add(Hint("Both apply live while you play. Defaults: prediction 35 ms, stiffness 13."));
 
+        c = card("LABEL LOOK");
+        void LookChanged() { _ovSaveTimer?.Stop(); _ovSaveTimer?.Start(); }
+        c.Children.Add(new TextBlock { Text = "Key style", Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, FontSize = 12.5, Margin = new Thickness(0, 4, 0, 2) });
+        var themeBox = new ComboBox { Width = 200, HorizontalAlignment = HorizontalAlignment.Left, ItemsSource = new[] { "Light", "Dark", "Pink", "Amber" }, SelectedItem = s.LabelTheme };
+        themeBox.SelectionChanged += (_, _) => { if (themeBox.SelectedItem is string t) { s.LabelTheme = t; LookChanged(); } };
+        c.Children.Add(themeBox);
+        c.Children.Add(new TextBlock { Text = "Font", Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, FontSize = 12.5, Margin = new Thickness(0, 8, 0, 2) });
+        var fontBox = new ComboBox { Width = 200, HorizontalAlignment = HorizontalAlignment.Left, ItemsSource = new[] { "Segoe UI", "Arial", "Verdana", "Consolas", "Bahnschrift", "Trebuchet MS", "Georgia" }, SelectedItem = s.LabelFont };
+        fontBox.SelectionChanged += (_, _) => { if (fontBox.SelectedItem is string f) { s.LabelFont = f; LookChanged(); } };
+        c.Children.Add(fontBox);
+        addSlider(c, "Label size (% of the button icon; 100 = same size)", 40, 250, Math.Clamp(s.LabelScale, 40, 250), v => { s.LabelScale = v; LookChanged(); });
+        addSlider(c, "Label opacity (%)", 20, 100, Math.Clamp(s.LabelOpacity, 20, 100), v => { s.LabelOpacity = v; LookChanged(); });
+        addCheck(c, "Minimal: stop labelling prompts you've seen long enough", s.LabelMinimal, v => { s.LabelMinimal = v; s.Save(); });
+        addSlider(c, "…after this many seconds of seeing a prompt labelled", 10, 600, Math.Clamp(s.LabelLearnedSeconds, 10, 600), v => { s.LabelLearnedSeconds = v; LookChanged(); });
+        var forget = new Button { Content = "Forget what I've learned (label everything again)", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 4, 0, 0) };
+        forget.Click += (_, _) => { s.LabelSeen.Clear(); s.Save(); };
+        c.Children.Add(forget);
+
         c = card("XBOX STREAM PICTURE");
         void ApplyPicture() { _ovSaveTimer?.Stop(); _ovSaveTimer?.Start(); _ = PlayWindow.Current?.ApplySharpenAsync(); }
         addSlider(c, "Sharpening for the play.xbox window (0 = off; 30-50 is a good start)", 0, 100, Math.Clamp(s.StreamSharpen, 0, 100), v => { s.StreamSharpen = v; ApplyPicture(); });
@@ -194,6 +212,7 @@ public partial class MainWindow
         addSlider(c, "Brightness (−50 … +50, 0 = unchanged)", -50, 50, Math.Clamp(s.StreamBrightness, -50, 50), v => { s.StreamBrightness = v; ApplyPicture(); });
         addSlider(c, "Contrast (−50 … +50)", -50, 50, Math.Clamp(s.StreamContrast, -50, 50), v => { s.StreamContrast = v; ApplyPicture(); });
         addSlider(c, "Colour saturation (−50 … +50)", -50, 50, Math.Clamp(s.StreamSaturation, -50, 50), v => { s.StreamSaturation = v; ApplyPicture(); });
+        addCheck(c, "Show stream stats on the Xbox window (fps, dropped frames, longest gap)", s.StreamStats, v => { s.StreamStats = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
         var cmp = new CheckBox { Content = "Compare: show the original picture (also F9 in the Xbox window)", Foreground = Brushes.White, Margin = new Thickness(0, 8, 0, 2) };
         cmp.Checked += (_, _) => _ = PlayWindow.Current?.CompareAsync(true);
         cmp.Unchecked += (_, _) => _ = PlayWindow.Current?.CompareAsync(false);

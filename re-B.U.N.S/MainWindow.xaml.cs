@@ -1408,6 +1408,13 @@ public partial class MainWindow : Window
             KbInspectorPanel.Children.Add(card);
         }
 
+        foreach (var issue in BindingCheck.Run(_cur, _selKeyInput))
+            KbInspectorPanel.Children.Add(new TextBlock
+            {
+                Text = (issue.Serious ? "⚠ " : "ℹ ") + issue.Text, TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 0, 0, 6),
+                Foreground = new SolidColorBrush(issue.Serious ? Color.FromRgb(0xFF, 0xC8, 0x57) : Color.FromRgb(0x9A, 0xA8, 0xC0))
+            });
+
         var addBtn = new Button
         {
             Content = $"＋ Add {scName} Action to {key}",
@@ -1976,8 +1983,26 @@ public partial class MainWindow : Window
 
         AddSliderStep(c2, "Horizontal sensitivity", 1, 60, p.Mouse.SensitivityX, v => p.Mouse.SensitivityX = v, 0.1);
         AddSliderStep(c2, "Vertical sensitivity", 1, 60, p.Mouse.SensitivityY, v => p.Mouse.SensitivityY = v, 0.1);
-        AddSlider(c2, "Anti-deadzone % — skips the game's stick deadzone (0 if GTA's deadzone is 0; lower it if small moves overshoot)", 0, 60, p.Mouse.AntiDeadzone, v => p.Mouse.AntiDeadzone = v);
-        AddSliderStep(c2, "Response curve — 1 = linear, below 1 = faster start, above 1 = finer small moves", 0.3, 3.0, p.Mouse.Curve, v => p.Mouse.Curve = v, 0.05);
+        Action redrawCurve = null;
+        AddSlider(c2, "Anti-deadzone % — skips the game's stick deadzone (0 if GTA's deadzone is 0; lower it if small moves overshoot)", 0, 60, p.Mouse.AntiDeadzone, v => { p.Mouse.AntiDeadzone = v; redrawCurve?.Invoke(); });
+        AddSliderStep(c2, "Response curve — 1 = linear, below 1 = faster start, above 1 = finer small moves", 0.3, 3.0, p.Mouse.Curve, v => { p.Mouse.Curve = v; redrawCurve?.Invoke(); }, 0.05);
+        var curveCv = new Canvas { Width = 200, Height = 100, Background = new SolidColorBrush(Color.FromRgb(0x14, 0x0A, 0x1A)) };
+        redrawCurve = () =>
+        {
+            curveCv.Children.Clear();
+            curveCv.Children.Add(new System.Windows.Shapes.Line { X1 = 0, Y1 = 100, X2 = 200, Y2 = 0, Stroke = new SolidColorBrush(Color.FromRgb(0x55, 0x33, 0x64)), StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 3, 3 } });
+            double ad = Math.Clamp(p.Mouse.AntiDeadzone, 0, 95) / 100.0, cu = Math.Max(0.1, p.Mouse.Curve);
+            var pl = new System.Windows.Shapes.Polyline { Stroke = new SolidColorBrush(Color.FromRgb(0xF6, 0x87, 0xB3)), StrokeThickness = 2 };
+            for (int i = 0; i <= 100; i++)
+            {
+                double x = i / 100.0, u = Math.Pow(x, cu), o = x < 0.003 ? 0 : Math.Min(1, ad + (1 - ad) * Math.Min(1, u));
+                pl.Points.Add(new Point(x * 200, 100 - o * 100));
+            }
+            curveCv.Children.Add(pl);
+        };
+        redrawCurve();
+        c2.Children.Add(new TextBlock { Text = "Curve preview: mouse speed (across) to stick output (up). Dashed = straight 1:1.", FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 4, 0, 2) });
+        c2.Children.Add(new Border { BorderBrush = new SolidColorBrush(Color.FromRgb(0x5A, 0x33, 0x66)), BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Left, Child = curveCv });
         AddSlider(c2, "Smoothing (ms) — lower = snappier, higher = smoother", 0, 60, p.Mouse.SmoothingMs, v => p.Mouse.SmoothingMs = v);
         AddSlider(c2, "Flick carry (ms) — fast flicks keep turning until the camera catches up (0 = off)", 0, 500, p.Mouse.FlickCarryMs, v => p.Mouse.FlickCarryMs = v);
         AddCheck(c2, "Invert vertical look", p.Mouse.InvertY, v => p.Mouse.InvertY = v);
@@ -1994,6 +2019,23 @@ public partial class MainWindow : Window
         AddSliderStep(cd, "Steering auto-centre (ms to ease back to straight when no steering key is held)", 0, 1000, gs.SteerCenterMs, v => GsSet(() => gs.SteerCenterMs = v), 10);
         AddSliderStep(cd, "Gas ramp (ms from 0 to full throttle)", 0, 1500, gs.ThrottleRampMs, v => GsSet(() => gs.ThrottleRampMs = v), 10);
         AddSliderStep(cd, "Tap length (ms) - how long a 'tap' binding presses the controller button (handbrake taps, short drifts)", 20, 600, gs.TapPulseMs, v => GsSet(() => gs.TapPulseMs = v), 5);
+
+        Card(sp, "GUN FEEL", out var cg);
+        cg.Children.Add(Label("Recoil compensation pulls the look stick down a little while you fire (right trigger held), in the Aiming and On Foot scenarios. 0 = off. Start around 5-10 and adjust to the gun you use most.", 4));
+        AddSliderStep(cg, "Recoil compensation (% of full stick)", 0, 40, gs.RecoilPull, v => GsSet(() => gs.RecoilPull = v), 1);
+
+        // Binding check
+        Card(sp, "BINDING CHECK", out var cb2);
+        cb2.Children.Add(Label("Looks for bindings that fight each other: a key doing two things at once, two keys on one action, or a key taken by a hotkey. The key panel on the KEYBINDS tab also shows warnings for the key you select.", 4));
+        var chkOut = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brushes.White, FontSize = 12, Margin = new Thickness(0, 6, 0, 0) };
+        var chkBtn = new Button { Content = "Check this profile's bindings", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 3, 10, 3) };
+        chkBtn.Click += (_, _) =>
+        {
+            var found = BindingCheck.Run(_cur);
+            chkOut.Text = found.Count == 0 ? "✔ No conflicts found." : string.Join(Environment.NewLine, found.OrderByDescending(i => i.Serious).Select(i => (i.Serious ? "⚠ " : "ℹ ") + i.Text));
+        };
+        cb2.Children.Add(chkBtn);
+        cb2.Children.Add(chkOut);
 
         // Game window, automatic scenario switching, button prompt overlay
         BuildPictureCards(title => { Card(sp, title, out var body); return body; }, AddCheck, AddSlider);

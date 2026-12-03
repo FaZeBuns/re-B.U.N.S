@@ -1800,8 +1800,31 @@ public sealed class PromptOverlayWindow : Window
         return (string.Join(" / ", keys), false, keys);
     }
 
+    double _seenSaveMs, _lastRenderMs;
+    /// <summary>Minimal mode: counts how long each prompt has been labelled and drops the ones you have seen long enough.</summary>
+    PromptSnapshot ApplyMinimal(PromptSnapshot s)
+    {
+        var st = AppSettings.Instance;
+        if (!st.LabelMinimal || s.Hits.Length == 0) { _lastRenderMs = NowMs(); return s; }
+        double now = NowMs(), dt = Math.Clamp(now - _lastRenderMs, 0, 1000) / 1000.0;
+        _lastRenderMs = now;
+        double limit = Math.Max(5, st.LabelLearnedSeconds);
+        var keep = new List<PromptHit>(s.Hits.Length);
+        foreach (var h in s.Hits)
+        {
+            string key = h.Target.ToString();
+            st.LabelSeen.TryGetValue(key, out double seen);
+            if (seen >= limit) continue;
+            st.LabelSeen[key] = seen + dt;
+            keep.Add(h);
+        }
+        if (now - _seenSaveMs > 30000) { _seenSaveMs = now; try { st.Save(); } catch { } }
+        return keep.Count == s.Hits.Length ? s : s with { Hits = keep.ToArray() };
+    }
+
     void Render(PromptSnapshot s)
     {
+        s = ApplyMinimal(s);
         // Never Hide()/Show() between prompts: re-showing a transparent window flashes. Just clear the labels.
         if (s.Hits.Length == 0 || s.TargetRect.IsEmpty)
         {
@@ -1813,7 +1836,7 @@ public sealed class PromptOverlayWindow : Window
         }
 
         var labels = s.Hits.Select(h => LabelFor(h.Target, s.Scenario)).ToArray();
-        string sig = s.TargetRect + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{h.Rect.Width}x{h.Rect.Height}@{Math.Round(h.Cx * 4)},{Math.Round(h.Cy * 4)}:{labels[i].Text}"));
+        string sig = AppSettings.Instance.LabelLookSig + "|" + s.TargetRect + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{h.Rect.Width}x{h.Rect.Height}@{Math.Round(h.Cx * 4)},{Math.Round(h.Cy * 4)}:{labels[i].Text}"));
         if (IsVisible && sig == _lastSig) return;
         _lastSig = sig;
 
@@ -1854,13 +1877,13 @@ public sealed class PromptOverlayWindow : Window
         var hDips = new double[n];
         for (int i = 0; i < n; i++)
         {
-            double raw = Math.Max(22, s.Hits[i].Rect.Height * 1.05) * k;
+            double raw = Math.Max(22, s.Hits[i].Rect.Height * 1.05 * Math.Clamp(AppSettings.Instance.LabelScale, 40, 250) / 100.0) * k;
             var m = match[i];
             hDips[i] = m != null && Math.Abs(raw - m.HDip) <= m.HDip * 0.10 ? m.HDip : Math.Round(raw * 2) / 2;
         }
 
         // Same labels in the same order: only feed the new positions to the existing badges.
-        string layoutSig = dpi + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{hDips[i]}:{labels[i].Text}"));
+        string layoutSig = AppSettings.Instance.LabelLookSig + "|" + dpi + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{hDips[i]}:{labels[i].Text}"));
         bool sameOrder = _canvas.Children.Count == n && _motion.Count == n;
         for (int i = 0; sameOrder && i < n; i++) sameOrder = ReferenceEquals(match[i], _motion[i]);
         if (layoutSig == _layoutSig && sameOrder)
@@ -1879,6 +1902,7 @@ public sealed class PromptOverlayWindow : Window
         {
             var (_, unmapped, keys, combo) = labels[i];
             var badge = KeyIcons.Build(keys, hDips[i], unmapped, ppd, combo); // keycaps / mouse icons, centred on the icon
+            badge.Opacity = Math.Clamp(AppSettings.Instance.LabelOpacity, 20, 100) / 100.0;
             var m = match[i];
             if (m == null)
             {

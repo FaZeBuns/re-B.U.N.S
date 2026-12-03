@@ -20,7 +20,21 @@ public static class KeyIcons
     static readonly Brush MouseBody = Frozen(new LinearGradientBrush(Color.FromRgb(0xFB, 0xF8, 0xFD), Color.FromRgb(0xD6, 0xCC, 0xE0), 90));
     static readonly Brush Amber = Frozen(new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x57)));
     static readonly Brush Shadow = Frozen(new SolidColorBrush(Color.FromArgb(0x70, 0x00, 0x00, 0x00)));
-    static readonly FontFamily Font = new("Segoe UI");
+    static FontFamily Font { get { try { return new FontFamily(AppSettings.Instance.LabelFont); } catch { return new FontFamily("Segoe UI"); } } }
+
+    /// <summary>Keycap colours for the chosen label theme: face, key text, side, edge.</summary>
+    static (Brush Face, Brush Ink, Brush Side, Brush Edge) Theme()
+    {
+        static Brush G(string a, string b) => Frozen(new LinearGradientBrush((Color)ColorConverter.ConvertFromString(a), (Color)ColorConverter.ConvertFromString(b), 90));
+        static Brush S(string c) => Frozen(new SolidColorBrush((Color)ColorConverter.ConvertFromString(c)));
+        return AppSettings.Instance.LabelTheme switch
+        {
+            "Dark" => (G("#3A3A46", "#25252E"), S("#F2EEF6"), S("#14141A"), S("#0A0A10")),
+            "Pink" => (G("#FFD5E6", "#F687B3"), S("#3A0F24"), S("#A8456F"), S("#3A0F24")),
+            "Amber" => (G("#FFE7A3", "#FFC857"), S("#2E1E00"), S("#A8782A"), S("#2E1E00")),
+            _ => (CapTop, Ink, CapSide, CapEdge)
+        };
+    }
     static Brush Frozen(Brush b) { b.Freeze(); return b; }
 
     static bool IsMouse(string input) => input is "Mouse1" or "Mouse2" or "Mouse3" or "Mouse4" or "Mouse5" or "WheelUp" or "WheelDown";
@@ -96,20 +110,22 @@ public static class KeyIcons
     static FrameworkElement Keycap(string text, double h, double ppd, Brush faceOverride)
     {
         double font = text.Length <= 2 ? h * 0.5 : h * 0.36;
+        var (face, ink, sideBr, edge) = Theme();
+        var fam = Font;
         var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-            new Typeface(Font, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal), font, Ink, ppd);
+            new Typeface(fam, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal), font, ink, ppd);
         double w = Math.Max(h * 0.95, ft.Width + h * 0.55);
         double r = Math.Max(3, h * 0.18), side = Math.Max(2, h * 0.12);
         var g = new Grid { Width = w, Height = h };
         g.Children.Add(new Border { CornerRadius = new CornerRadius(r), Background = Shadow, Margin = new Thickness(0.5, 1.5, -0.5, -1) }); // drop shadow
-        g.Children.Add(new Border { CornerRadius = new CornerRadius(r), Background = CapSide, BorderBrush = CapEdge, BorderThickness = new Thickness(1.2) });
+        g.Children.Add(new Border { CornerRadius = new CornerRadius(r), Background = sideBr, BorderBrush = edge, BorderThickness = new Thickness(1.2) });
         g.Children.Add(new Border
         {
-            CornerRadius = new CornerRadius(Math.Max(2, r - 1)), Background = faceOverride ?? CapTop,
+            CornerRadius = new CornerRadius(Math.Max(2, r - 1)), Background = faceOverride ?? face,
             Margin = new Thickness(1.2, 1.2, 1.2, side + 1.2),
             Child = new TextBlock
             {
-                Text = text, FontFamily = Font, FontWeight = FontWeights.Bold, FontSize = font, Foreground = Ink,
+                Text = text, FontFamily = fam, FontWeight = FontWeights.Bold, FontSize = font, Foreground = ink,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
             }
         });

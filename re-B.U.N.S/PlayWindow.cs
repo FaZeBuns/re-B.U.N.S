@@ -172,6 +172,7 @@ public sealed class PlayWindow : Window
             string js = tpl.Replace("__A__", a.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture))
                            .Replace("__LOOK__", LookFilter())
                            .Replace("__AUTO__", AppSettings.Instance.StreamAutoSharpen ? "true" : "false")
+                           .Replace("__STATS__", AppSettings.Instance.StreamStats ? "true" : "false")
                            .Replace("__ENH__", AppSettings.Instance.StreamSharpenEnhanced ? "true" : "false");
             if (_sharpScriptId != null) _web.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(_sharpScriptId);
             _sharpScriptId = await _web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(js);

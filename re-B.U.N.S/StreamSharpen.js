@@ -6,9 +6,9 @@
  * (https://github.com/redphx/better-xcloud, MIT License, Copyright (c) redphx), whose "Clarity Boost" CAS filter
  * is the reference for this port. Simple mode = a 3x3 SVG convolution on the video itself (no extra frame of delay).
  */
-(function (A, ENH, LOOK, AUTO) {
+(function (A, ENH, LOOK, AUTO, STATS) {
   var W = window;
-  if (W.__rbSharp) { W.__rbSharp.set(A, ENH, LOOK, AUTO); return; }
+  if (W.__rbSharp) { W.__rbSharp.set(A, ENH, LOOK, AUTO, STATS); return; }
 
   var VS = '#version 300 es\nvoid main(){vec2 pos=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(pos*2.0-1.0,0.0,1.0);}';
   var FS = '#version 300 es\n' +
@@ -30,7 +30,7 @@
     ' vec3 outc=clamp(((b+d+f+h)*w+e)*rw,0.0,1.0);\n' +
     ' fragColor=vec4(mix(e,outc,sharpenFactor),1.0);}';
 
-  var S = { a: A, enh: ENH, look: LOOK, auto: AUTO, k: 1, bypass: false, simpleOn: false, v: null, c: null, gl: null, u: {}, rid: 0, status: 'off', failed: false, timer: 0 };
+  var S = { a: A, enh: ENH, look: LOOK, auto: AUTO, stats: STATS, k: 1, bypass: false, simpleOn: false, v: null, c: null, gl: null, u: {}, rid: 0, status: 'off', failed: false, timer: 0 };
 
   // ---- shared: CSS filter on the video (simple sharpening + colour look) ----
   function amount() { return S.bypass ? 0 : S.a * (S.auto ? S.k : 1); }
@@ -170,11 +170,42 @@
     } catch (e) { }
   }
 
-  S.set = function (a, enh, look, auto) { S.a = a; S.enh = enh; S.look = look; S.auto = auto; if (enh) S.failed = false; apply(); };
+  // ---- stats readout: frame rate, resolution, dropped frames, longest gap between frames in the last second ----
+  var ST = { frames: 0, gap: 0, last: 0, rid: 0, vid: null, el: null, t0: 0 };
+  function statsOff() {
+    if (ST.vid && ST.rid) { try { ST.vid.cancelVideoFrameCallback(ST.rid); } catch (e) { } }
+    ST.vid = null; ST.rid = 0;
+    if (ST.el) { ST.el.remove(); ST.el = null; }
+  }
+  function statsTick() {
+    if (!S.stats) { if (ST.el || ST.vid) statsOff(); return; }
+    var v = pickVideo(); if (!v) return;
+    if (ST.vid !== v) {
+      if (ST.vid && ST.rid) { try { ST.vid.cancelVideoFrameCallback(ST.rid); } catch (e) { } }
+      ST.vid = v; ST.frames = 0; ST.gap = 0; ST.last = 0; ST.t0 = performance.now();
+      var cb = function (now) { if (ST.last) ST.gap = Math.max(ST.gap, now - ST.last); ST.last = now; ST.frames++; ST.rid = v.requestVideoFrameCallback(cb); };
+      ST.rid = v.requestVideoFrameCallback(cb);
+    }
+    if (!ST.el) {
+      ST.el = document.createElement('div');
+      ST.el.style.cssText = 'position:fixed;left:8px;top:8px;z-index:2147483647;pointer-events:none;font:12px Consolas,monospace;color:#7CFFB2;background:rgba(0,0,0,.6);padding:3px 7px;border-radius:4px';
+      (document.body || document.documentElement).appendChild(ST.el);
+    }
+    var t = performance.now(), dt = (t - ST.t0) / 1000;
+    if (dt >= 1) {
+      var q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+      var drop = q && q.totalVideoFrames ? 100 * q.droppedVideoFrames / q.totalVideoFrames : 0;
+      ST.el.textContent = v.videoWidth + 'x' + v.videoHeight + '  ' + Math.round(ST.frames / dt) + ' fps  dropped ' + drop.toFixed(1) + '%  worst gap ' + Math.round(ST.gap) + ' ms';
+      ST.frames = 0; ST.gap = 0; ST.t0 = t;
+    }
+  }
+  setInterval(statsTick, 500);
+
+  S.set = function (a, enh, look, auto, stats) { S.a = a; S.enh = enh; S.look = look; S.auto = auto; S.stats = stats; statsTick(); if (enh) S.failed = false; apply(); };
   S.compare = function (on) { S.bypass = (on === undefined) ? !S.bypass : !!on; apply(); return S.bypass; };
   W.__rbSharp = S;
   S.timer = setInterval(check, 1000);
   setInterval(sample, 500);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply); else apply();
   Object.defineProperty(S, 'report', { get: function () { return S.status; } });
-})(__A__, __ENH__, '__LOOK__', __AUTO__);
+})(__A__, __ENH__, '__LOOK__', __AUTO__, __STATS__);

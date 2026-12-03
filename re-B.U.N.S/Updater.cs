@@ -53,6 +53,17 @@ public class AppSettings
     public double SteerCenterMs { get; set; } = 0;   // time to ease back to straight when no steering key is held
     public double ThrottleRampMs { get; set; } = 0;  // time for the gas key to reach full throttle
     public double TapPulseMs { get; set; } = 90;     // length of a "tap" binding's controller press (handbrake taps, etc.)
+    // Label look
+    public string LabelTheme { get; set; } = "Light";   // Light / Dark / Pink / Amber
+    public string LabelFont { get; set; } = "Segoe UI";
+    public double LabelScale { get; set; } = 100;       // % of the icon's size
+    public double LabelOpacity { get; set; } = 100;     // %
+    public bool LabelMinimal { get; set; } = false;     // stop labelling prompts you have seen long enough
+    public double LabelLearnedSeconds { get; set; } = 90;
+    public Dictionary<string, double> LabelSeen { get; set; } = new();
+    [System.Text.Json.Serialization.JsonIgnore] public string LabelLookSig => $"{LabelTheme}|{LabelFont}|{LabelScale}|{LabelOpacity}";
+    public bool StreamStats { get; set; } = false;       // frame-rate / dropped-frame readout on the Xbox window
+    public double RecoilPull { get; set; } = 0;          // % of full stick pulled down on the look stick while firing
     public bool StreamAutoSharpen { get; set; } = true;   // sharpen dark scenes less (compression noise shows there)
     public double StreamBrightness { get; set; } = 0;     // -50..50 (%)
     public double StreamContrast { get; set; } = 0;

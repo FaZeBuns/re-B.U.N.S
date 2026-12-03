@@ -863,6 +863,14 @@ public sealed class Engine : IDisposable
                 }
                 else { vx = vy = 0; fcx = fcy = 0; mouseVel.Reset(); }
 
+                // Recoil compensation: pull the look stick down while firing (aiming / on foot only).
+                double recoil = Math.Clamp(AppSettings.Instance.RecoilPull, 0, 60) / 100.0;
+                if (active && recoil > 0 && rt > 0.3 && ms.Stick != MouseStick.None &&
+                    (CurrentScenario.Equals("Aiming", StringComparison.OrdinalIgnoreCase) || CurrentScenario.Equals("On Foot", StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (ms.Stick == MouseStick.Right) ry = Math.Clamp(ry - recoil, -1, 1); else ly = Math.Clamp(ly - recoil, -1, 1);
+                }
+
                 // Weapon wheel slot pick: wheel button held for WeaponWheelHoldMs; the look stick (the one the mouse drives)
                 // pointed at the slot from shortly after the press until just after the button is released.
                 int ws = _wheelSlot;
