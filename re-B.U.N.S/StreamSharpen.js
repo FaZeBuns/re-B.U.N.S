@@ -1,13 +1,14 @@
-/* Stream sharpening for the play.xbox video. Injected by PlayWindow.ApplySharpenAsync (__A__ = 0..1 strength, __ENH__ = true/false).
+/* Stream picture for the play.xbox video. Injected by PlayWindow.ApplySharpenAsync (__A__ = 0..1 sharpening strength, __ENH__ = true/false,
+ * __LOOK__ = CSS filter for brightness/contrast/saturation, __AUTO__ = ease sharpening off in dark scenes).
  *
  * Enhanced mode = AMD FidelityFX Contrast Adaptive Sharpening in WebGL2, drawn on a canvas over the <video>
  * (the same idea as Edge's Clarity Boost). The shader and the canvas-over-video approach follow Better xCloud
  * (https://github.com/redphx/better-xcloud, MIT License, Copyright (c) redphx), whose "Clarity Boost" CAS filter
  * is the reference for this port. Simple mode = a 3x3 SVG convolution on the video itself (no extra frame of delay).
  */
-(function (A, ENH) {
+(function (A, ENH, LOOK, AUTO) {
   var W = window;
-  if (W.__rbSharp) { W.__rbSharp.set(A, ENH); return; }
+  if (W.__rbSharp) { W.__rbSharp.set(A, ENH, LOOK, AUTO); return; }
 
   var VS = '#version 300 es\nvoid main(){vec2 pos=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(pos*2.0-1.0,0.0,1.0);}';
   var FS = '#version 300 es\n' +
@@ -29,21 +30,32 @@
     ' vec3 outc=clamp(((b+d+f+h)*w+e)*rw,0.0,1.0);\n' +
     ' fragColor=vec4(mix(e,outc,sharpenFactor),1.0);}';
 
-  var S = { a: A, enh: ENH, v: null, c: null, gl: null, u: {}, rid: 0, status: 'off', failed: false, timer: 0 };
+  var S = { a: A, enh: ENH, look: LOOK, auto: AUTO, k: 1, bypass: false, simpleOn: false, v: null, c: null, gl: null, u: {}, rid: 0, status: 'off', failed: false, timer: 0 };
+
+  // ---- shared: CSS filter on the video (simple sharpening + colour look) ----
+  function amount() { return S.bypass ? 0 : S.a * (S.auto ? S.k : 1); }
+  function styleFor() {
+    var st = document.getElementById('rb-sharp-style');
+    var look = S.bypass ? '' : (S.look || '');
+    var vf = (S.simpleOn ? 'url(#rb-sharp) ' : '') + look;
+    if (!vf.trim() && !look) { if (st) st.remove(); return; }
+    if (!st) { st = document.createElement('style'); st.id = 'rb-sharp-style'; document.head.appendChild(st); }
+    st.textContent = 'video{filter:' + (vf.trim() || 'none') + ' !important}#rb-cas{filter:' + (look || 'none') + '}';
+  }
 
   // ---- simple mode: SVG convolution on the video element ----
   function simple(on) {
-    var st = document.getElementById('rb-sharp-style'), sv = document.getElementById('rb-sharp-svg');
-    if (!on) { if (st) st.remove(); if (sv) sv.remove(); return; }
-    var k = S.a * 0.6, m = '0 ' + (-k) + ' 0 ' + (-k) + ' ' + (1 + 4 * k) + ' ' + (-k) + ' 0 ' + (-k) + ' 0';
+    var sv = document.getElementById('rb-sharp-svg');
+    S.simpleOn = !!on;
+    if (!on) { if (sv) sv.remove(); styleFor(); return; }
+    var k = amount() * 0.6, m = '0 ' + (-k) + ' 0 ' + (-k) + ' ' + (1 + 4 * k) + ' ' + (-k) + ' 0 ' + (-k) + ' 0';
     if (!sv) {
       sv = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       sv.id = 'rb-sharp-svg'; sv.setAttribute('width', '0'); sv.setAttribute('height', '0'); sv.style.position = 'absolute';
       (document.body || document.documentElement).appendChild(sv);
     }
     sv.innerHTML = '<filter id="rb-sharp" color-interpolation-filters="sRGB"><feConvolveMatrix order="3" kernelMatrix="' + m + '" preserveAlpha="true"/></filter>';
-    if (!st) { st = document.createElement('style'); st.id = 'rb-sharp-style'; document.head.appendChild(st); }
-    st.textContent = 'video{filter:url(#rb-sharp) !important}';
+    styleFor();
   }
 
   // ---- enhanced mode: CAS on a canvas over the video ----
@@ -79,7 +91,7 @@
     try {
       place();
       var gl = S.gl;
-      gl.uniform1f(S.u.sharpenFactor, Math.min(2, S.a * 2) / 2);
+      gl.uniform1f(S.u.sharpenFactor, Math.min(2, amount() * 2) / 2);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, v);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     } catch (e) { fail('draw: ' + e.message); return; }
@@ -121,11 +133,11 @@
 
   function fail(msg) {
     disable(); S.failed = true; S.status = 'CAS failed (' + msg + '); using the simple filter';
-    simple(S.a > 0);
+    simple(S.a > 0 && !S.bypass);
   }
 
   function check() {
-    var wantCas = S.enh && S.a > 0 && !S.failed;
+    var wantCas = S.enh && S.a > 0 && !S.failed && !S.bypass;
     if (!wantCas) { if (S.v) disable(); return; }
     if (S.v && !S.v.isConnected) disable();
     var pv = pickVideo();
@@ -133,16 +145,36 @@
   }
 
   function apply() {
-    var wantCas = S.enh && S.a > 0 && !S.failed;
-    simple(S.a > 0 && !wantCas);
+    var wantCas = S.enh && S.a > 0 && !S.failed && !S.bypass;
+    simple(S.a > 0 && !S.bypass && !wantCas);
     if (!wantCas && S.v) disable();
-    S.status = S.a <= 0 ? 'off' : wantCas ? (S.v ? S.status : 'waiting for the video') : (S.failed ? S.status : 'simple filter');
+    S.status = S.bypass ? 'showing the original' : S.a <= 0 ? 'off' : wantCas ? (S.v ? S.status : 'waiting for the video') : (S.failed ? S.status : 'simple filter');
+    styleFor();
     check();
   }
 
-  S.set = function (a, enh) { S.a = a; S.enh = enh; if (enh) S.failed = false; apply(); };
+  // scene brightness (16x16 sample twice a second): dark scenes show compression noise, so sharpen them less
+  var sc = null, sx = null;
+  function sample() {
+    if (!S.auto) { if (S.k !== 1) { S.k = 1; if (S.simpleOn) simple(true); } return; }
+    var v = S.v || pickVideo(); if (!v) return;
+    try {
+      if (!sc) { sc = document.createElement('canvas'); sc.width = sc.height = 16; sx = sc.getContext('2d', { willReadFrequently: true }); }
+      sx.drawImage(v, 0, 0, 16, 16);
+      var d = sx.getImageData(0, 0, 16, 16).data, sum = 0;
+      for (var i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+      var lum = sum / (256 * 255);
+      var target = Math.min(1, Math.max(0.35, 0.35 + 0.65 * (lum - 0.08) / 0.22));
+      var nk = S.k + (target - S.k) * 0.5;
+      if (Math.abs(nk - S.k) > 0.02) { S.k = nk; if (S.simpleOn) simple(true); }
+    } catch (e) { }
+  }
+
+  S.set = function (a, enh, look, auto) { S.a = a; S.enh = enh; S.look = look; S.auto = auto; if (enh) S.failed = false; apply(); };
+  S.compare = function (on) { S.bypass = (on === undefined) ? !S.bypass : !!on; apply(); return S.bypass; };
   W.__rbSharp = S;
   S.timer = setInterval(check, 1000);
+  setInterval(sample, 500);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply); else apply();
   Object.defineProperty(S, 'report', { get: function () { return S.status; } });
-})(__A__, __ENH__);
+})(__A__, __ENH__, '__LOOK__', __AUTO__);

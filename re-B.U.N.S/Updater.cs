@@ -48,6 +48,11 @@ public class AppSettings
     public double LabelLeadMs { get; set; } = 35;      // how far ahead of the last picture the label aims (ms)
     public double LabelStiffness { get; set; } = 13;   // spring stiffness x100: higher = tracks closer, shakes more
     public bool StreamSharpenEnhanced { get; set; } = true; // edge-aware (AMD CAS, WebGL) sharpening instead of the simple filter; costs about one frame of delay
+    public bool StreamAutoSharpen { get; set; } = true;   // sharpen dark scenes less (compression noise shows there)
+    public double StreamBrightness { get; set; } = 0;     // -50..50 (%)
+    public double StreamContrast { get; set; } = 0;
+    public double StreamSaturation { get; set; } = 0;
+    public string StreamProfile { get; set; } = "None";   // None / Vivid / Night / Cinema
     public double StreamSharpen { get; set; } = 0; // 0 = off; 0..100 sharpening on the play.xbox video
     public bool HideStreamStatsStrip { get; set; } = false; // paint over the stream-stats strip at the top of the play.xbox window (only when its stats overlay is on)
     public bool AutoScenarioFromPicture { get; set; } = false; // switch On Foot <-> Vehicles with the image classifier (VehicleClassifier)

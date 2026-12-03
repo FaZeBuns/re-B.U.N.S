@@ -170,15 +170,34 @@ public partial class MainWindow
         c.Children.Add(Hint("Both apply live while you play. Defaults: prediction 35 ms, stiffness 13."));
 
         c = card("XBOX STREAM PICTURE");
-        addSlider(c, "Sharpening for the play.xbox window (0 = off; 30-50 is a good start)", 0, 100, Math.Clamp(s.StreamSharpen, 0, 100), v =>
+        void ApplyPicture() { _ovSaveTimer?.Stop(); _ovSaveTimer?.Start(); _ = PlayWindow.Current?.ApplySharpenAsync(); }
+        addSlider(c, "Sharpening for the play.xbox window (0 = off; 30-50 is a good start)", 0, 100, Math.Clamp(s.StreamSharpen, 0, 100), v => { s.StreamSharpen = v; ApplyPicture(); });
+        var sharpSlider = c.Children.OfType<Slider>().Last();
+        var presetRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 4) };
+        foreach (var (name, val) in new[] { ("Off", 0.0), ("Light", 25.0), ("Crisp", 55.0) })
         {
-            s.StreamSharpen = v;
-            _ovSaveTimer?.Stop();
-            _ovSaveTimer?.Start();
-            _ = PlayWindow.Current?.ApplySharpenAsync();
-        });
+            var pb = new Button { Content = name, Padding = new Thickness(12, 3, 12, 3), Margin = new Thickness(0, 0, 6, 0), ToolTip = $"Sharpening {val:0}" };
+            double vv = val;
+            pb.Click += (_, _) => { s.StreamSharpenEnhanced = true; sharpSlider.Value = vv; };
+            presetRow.Children.Add(pb);
+        }
+        c.Children.Add(presetRow);
         addCheck(c, "Edge-aware sharpening (AMD CAS, like Edge's Clarity Boost) - adds about one frame of delay", s.StreamSharpenEnhanced, v => { s.StreamSharpenEnhanced = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
+        addCheck(c, "Sharpen dark scenes less (compression noise shows most there)", s.StreamAutoSharpen, v => { s.StreamAutoSharpen = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
         c.Children.Add(Hint("Crisper edges on the stream's video. It can't add detail the stream's compression removed, and too much looks harsh. Use the Xbox window to judge it live."));
+
+        c.Children.Add(new TextBlock { Text = "Colour look", Foreground = Brushes.White, FontWeight = FontWeights.SemiBold, FontSize = 12.5, Margin = new Thickness(0, 8, 0, 2) });
+        var profiles = new ComboBox { Width = 200, HorizontalAlignment = HorizontalAlignment.Left, ItemsSource = new[] { "None", "Vivid", "Night", "Cinema" }, SelectedItem = s.StreamProfile ?? "None" };
+        profiles.SelectionChanged += (_, _) => { if (profiles.SelectedItem is string p) { s.StreamProfile = p; ApplyPicture(); } };
+        c.Children.Add(profiles);
+        c.Children.Add(Hint("Vivid = richer colour, Night = lifted shadows for dark scenes, Cinema = more contrast, softer colour. The sliders below add to the look.", 2));
+        addSlider(c, "Brightness (−50 … +50, 0 = unchanged)", -50, 50, Math.Clamp(s.StreamBrightness, -50, 50), v => { s.StreamBrightness = v; ApplyPicture(); });
+        addSlider(c, "Contrast (−50 … +50)", -50, 50, Math.Clamp(s.StreamContrast, -50, 50), v => { s.StreamContrast = v; ApplyPicture(); });
+        addSlider(c, "Colour saturation (−50 … +50)", -50, 50, Math.Clamp(s.StreamSaturation, -50, 50), v => { s.StreamSaturation = v; ApplyPicture(); });
+        var cmp = new CheckBox { Content = "Compare: show the original picture (also F9 in the Xbox window)", Foreground = Brushes.White, Margin = new Thickness(0, 8, 0, 2) };
+        cmp.Checked += (_, _) => _ = PlayWindow.Current?.CompareAsync(true);
+        cmp.Unchecked += (_, _) => _ = PlayWindow.Current?.CompareAsync(false);
+        c.Children.Add(cmp);
 
         UpdateOverlayStatus();
     }

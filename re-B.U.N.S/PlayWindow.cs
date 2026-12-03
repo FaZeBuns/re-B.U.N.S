@@ -109,6 +109,7 @@ public sealed class PlayWindow : Window
         PreviewKeyDown += (_, e) =>
         {
             if (e.Key == Key.F11) { SetFullscreen(!IsFullscreen); e.Handled = true; }
+            else if (e.Key == Key.F9) { _ = CompareAsync(null); e.Handled = true; }
         };
         SourceInitialized += (_, _) =>
         {
@@ -125,6 +126,38 @@ public sealed class PlayWindow : Window
         _current = this;
     }
 
+    /// <summary>CSS filter for the colour look: the chosen profile times the brightness / contrast / saturation sliders ("" = untouched).</summary>
+    static string LookFilter()
+    {
+        var s = AppSettings.Instance;
+        var (b, c, sat) = (s.StreamProfile ?? "None") switch
+        {
+            "Vivid" => (1.0, 1.08, 1.25),
+            "Night" => (1.22, 0.96, 1.05),
+            "Cinema" => (0.97, 1.12, 0.88),
+            _ => (1.0, 1.0, 1.0)
+        };
+        b *= 1 + Math.Clamp(s.StreamBrightness, -50, 50) / 100;
+        c *= 1 + Math.Clamp(s.StreamContrast, -50, 50) / 100;
+        sat *= 1 + Math.Clamp(s.StreamSaturation, -50, 50) / 100;
+        if (Math.Abs(b - 1) < 0.005 && Math.Abs(c - 1) < 0.005 && Math.Abs(sat - 1) < 0.005) return "";
+        string F(double x) => x.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        return $"brightness({F(b)}) contrast({F(c)}) saturate({F(sat)})";
+    }
+
+    /// <summary>Shows the original picture (true), the processed one (false), or flips between them (null). Returns true while the original is shown.</summary>
+    public async System.Threading.Tasks.Task<bool> CompareAsync(bool? on)
+    {
+        try
+        {
+            if (_web?.CoreWebView2 == null) return false;
+            string arg = on.HasValue ? (on.Value ? "true" : "false") : "";
+            string r = await _web.CoreWebView2.ExecuteScriptAsync($"window.__rbSharp?window.__rbSharp.compare({arg}):false");
+            return r.Trim() == "true";
+        }
+        catch { return false; }
+    }
+
     string _sharpScriptId;
     /// <summary>Sharpens the stream's video with a small convolution filter (strength from the settings, 0 = off). Also applied to pages loaded later.</summary>
     public async System.Threading.Tasks.Task ApplySharpenAsync()
@@ -137,6 +170,8 @@ public sealed class PlayWindow : Window
             using (var st = typeof(PlayWindow).Assembly.GetManifestResourceStream("StreamSharpen.js"))
             using (var rd = new StreamReader(st!)) tpl = rd.ReadToEnd();
             string js = tpl.Replace("__A__", a.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture))
+                           .Replace("__LOOK__", LookFilter())
+                           .Replace("__AUTO__", AppSettings.Instance.StreamAutoSharpen ? "true" : "false")
                            .Replace("__ENH__", AppSettings.Instance.StreamSharpenEnhanced ? "true" : "false");
             if (_sharpScriptId != null) _web.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(_sharpScriptId);
             _sharpScriptId = await _web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(js);
