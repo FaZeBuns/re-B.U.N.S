@@ -449,25 +449,54 @@ public partial class MainWindow : Window
         CycleScheme(+1);
     }
 
-    void SchemeBox_Click(object sender, System.Windows.Input.MouseButtonEventArgs e) => CycleScheme(+1);
-
-    void CycleScheme(int delta)
+    /// <summary>Click on the scheme box: pick any profile, and for a custom one, the game scheme its labels follow.</summary>
+    void SchemeBox_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
-        int total = Profile.GtaLayouts.Length;
+        if (e.OriginalSource is DependencyObject d && FindParent<Button>(d) != null) return; // the arrows handle themselves
+        var menu = new ContextMenu { PlacementTarget = (UIElement)sender, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        foreach (var p in _profiles)
+        {
+            var item = new MenuItem { Header = ProfileTitle(p), IsCheckable = true, IsChecked = ReferenceEquals(p, _cur), FontWeight = ReferenceEquals(p, _cur) ? FontWeights.Bold : FontWeights.Normal };
+            var picked = p;
+            item.Click += (_, _) => ProfileList.SelectedItem = picked;
+            menu.Items.Add(item);
+        }
         if (_cur != null && _cur.LayoutId == GtaLayoutId.Custom)
         {
-            // a custom profile keeps its binds: the arrows pick which in-game scheme it's made for (its labels)
-            int at = (int)_cur.SchemeId;
-            _cur.BaseLayout = (GtaLayoutId)(((at - 1 + delta + total) % total) + 1);
-            _lastJson = "";
-            Changed();
-            return;
+            menu.Items.Add(new Separator());
+            var labels = new MenuItem { Header = $"'{_cur.Name}' uses the game's labels for…" };
+            foreach (var info in Profile.GtaLayouts.Where(x => x.Id != GtaLayoutId.ReBuns))
+            {
+                var id = info.Id;
+                var sub = new MenuItem { Header = info.SchemeName, IsCheckable = true, IsChecked = _cur.SchemeId == id };
+                sub.Click += (_, _) => { _cur.BaseLayout = id; _lastJson = ""; Changed(); };
+                labels.Items.Add(sub);
+            }
+            menu.Items.Add(labels);
         }
-        int cur = _cur?.LayoutId is not null and not GtaLayoutId.Custom
-            ? (int)_cur.LayoutId
-            : 1;
-        int next = ((cur - 1 + delta + total) % total) + 1;
-        SelectOrCreateGtaLayout((GtaLayoutId)next, resetToDefault: false);
+        menu.IsOpen = true;
+        e.Handled = true;
+    }
+
+    static T FindParent<T>(DependencyObject d) where T : DependencyObject
+    {
+        for (; d != null; d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+            if (d is T t) return t;
+        return null;
+    }
+
+    /// <summary>A built-in scheme shows its scheme name; a custom profile shows its own name.</summary>
+    static string ProfileTitle(Profile p) =>
+        p.LayoutId != GtaLayoutId.Custom && Profile.GtaLayouts.FirstOrDefault(x => x.Id == p.LayoutId) is { } info &&
+        string.Equals(p.Name, info.ProfileName, StringComparison.OrdinalIgnoreCase) ? info.SchemeName : p.Name;
+
+    /// <summary>The arrows step through every profile: the 4 built-in schemes, then the custom ones.</summary>
+    void CycleScheme(int delta)
+    {
+        if (_profiles.Count == 0) return;
+        int at = Math.Max(0, _profiles.IndexOf(_cur));
+        ProfileList.SelectedItem = _profiles[(at + delta % _profiles.Count + _profiles.Count) % _profiles.Count];
+        UpdateSchemeHeader();
     }
 
     void HoldView_Click(object sender, RoutedEventArgs e)
@@ -587,19 +616,17 @@ public partial class MainWindow : Window
 
     void UpdateSchemeHeader()
     {
-        var curId = _cur?.SchemeId ?? GtaLayoutId.Custom;
-        var info = Profile.GtaLayouts.FirstOrDefault(x => x.Id == curId);
-        if (info != null)
-        {
-            SchemeNameText.Text = info.SchemeName;
-            // a custom profile shows the game scheme it follows, marked as custom
-            SchemeIndexText.Text = _cur?.LayoutId == GtaLayoutId.Custom ? "Custom" : $"{info.Index}  /  {Profile.GtaLayouts.Length}";
-        }
-        else
-        {
-            SchemeNameText.Text = _cur?.Name ?? "Custom";
-            SchemeIndexText.Text = "Custom";
-        }
+        // the box shows the selected profile (built-in scheme name, or the custom profile's own name) and where it is
+        // in the profile list the arrows step through
+        if (_cur == null) { SchemeNameText.Text = "—"; SchemeIndexText.Text = ""; return; }
+        SchemeNameText.Text = ProfileTitle(_cur);
+        SchemeNameText.TextTrimming = TextTrimming.CharacterEllipsis;
+        SchemeIndexText.Text = $"{_profiles.IndexOf(_cur) + 1}  /  {_profiles.Count}";
+        var scheme = Profile.GtaLayouts.FirstOrDefault(x => x.Id == _cur.SchemeId)?.SchemeName ?? "Default";
+        if (SchemeNameText.Parent is FrameworkElement box && box.Parent is Border border)
+            border.ToolTip = _cur.LayoutId == GtaLayoutId.Custom
+                ? $"{_cur.Name}: custom profile with {scheme} labels. Click to switch profile or change its labels; ◀ ▶ step through your profiles."
+                : $"{scheme}: built-in scheme. Click to pick a profile; ◀ ▶ step through your profiles.";
     }
 
     // ================= Driver & Updates =================
