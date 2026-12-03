@@ -1945,6 +1945,8 @@ public partial class MainWindow : Window
         HotkeysPanel.Child = root;
     }
 
+    string _settingsCat = "Aiming";
+
     void BuildSettings()
     {
         var sp = SettingsPanel;
@@ -1952,6 +1954,17 @@ public partial class MainWindow : Window
         UpdatesPanel.Children.Clear();
         if (_cur == null) return;
         var p = _cur;
+
+        var cards = new List<(string Cat, Border Box)>();
+        static string CatOf(string t) => t switch
+        {
+            "MOUSE AIMING" => "Aiming",
+            "GAME WINDOW" or "AUTOMATIC SCENARIO SWITCHING" => "Game",
+            "BUTTON PROMPT OVERLAY" or "LABEL LOOK" => "Overlay",
+            "XBOX STREAM PICTURE" => "Stream",
+            "SETUP" or "BINDING CHECK" => "Tools",
+            _ => t.StartsWith("DRIVING") || t == "GUN FEEL" ? "Feel" : "Other"
+        };
 
         Border Card(StackPanel host, string title, out StackPanel body)
         {
@@ -1972,6 +1985,7 @@ public partial class MainWindow : Window
                 Foreground = (Brush)FindResource("Accent"), Margin = new Thickness(0, 0, 0, 10)
             });
             host.Children.Add(b);
+            if (host == sp) cards.Add((CatOf(title), b));
             return b;
         }
 
@@ -2054,6 +2068,28 @@ public partial class MainWindow : Window
 
         // Game window, automatic scenario switching, button prompt overlay
         BuildPictureCards(title => { Card(sp, title, out var body); return body; }, AddCheck, AddSlider);
+
+        // Category bar: one group of cards at a time instead of one very long page
+        {
+            var cats = new[] { ("Aiming", "Mouse aiming"), ("Feel", "Driving & guns"), ("Game", "Game window"), ("Overlay", "Button labels"), ("Stream", "Stream picture"), ("Tools", "Tools") };
+            var bar = new WrapPanel { Margin = new Thickness(0, 0, 0, 14) };
+            var btns = new List<(string Cat, System.Windows.Controls.Primitives.ToggleButton B)>();
+            void Show(string cat)
+            {
+                _settingsCat = cat;
+                foreach (var c in cards) c.Box.Visibility = c.Cat == cat ? Visibility.Visible : Visibility.Collapsed;
+                foreach (var b in btns) b.B.IsChecked = b.Cat == cat;
+            }
+            foreach (var (k, name) in cats)
+            {
+                var tb = new System.Windows.Controls.Primitives.ToggleButton { Content = name, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 6), FontWeight = FontWeights.SemiBold };
+                var key = k;
+                tb.Click += (_, _) => Show(key);
+                btns.Add((k, tb)); bar.Children.Add(tb);
+            }
+            sp.Children.Insert(0, bar);
+            Show(cats.Any(c => c.Item1 == _settingsCat) ? _settingsCat : "Aiming");
+        }
 
         // Updates & driver (PROFILES & UPDATES tab)
         Card(UpdatesPanel, "UPDATES & DRIVER", out var c3);
