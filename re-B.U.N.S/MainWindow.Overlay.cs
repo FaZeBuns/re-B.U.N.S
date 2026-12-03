@@ -148,6 +148,8 @@ public partial class MainWindow
         c = card("BUTTON PROMPT OVERLAY");
         addCheck(c, "Show my keys on the game's button prompts", s.OverlayEnabled, v => { s.OverlayEnabled = v; s.Save(); });
         c.Children.Add(Hint("Draws your key on top of the controller prompts (A, RB, LT …) while the pad is locked. Uses the Xbox or PlayStation icons to match your controller."));
+        addCheck(c, "Read the prompt's words (Windows text recognition)", s.OverlayReadText, v => { s.OverlayReadText = v; s.Save(); });
+        addCheck(c, "…and show them under the label", s.OverlayShowText, v => { s.OverlayShowText = v; s.Save(); });
         addSlider(c, "Match strictness (higher = fewer wrong labels, lower = finds more prompts)", 0.55, 0.95, Math.Clamp(s.OverlayMatchScore, 0.55, 0.95), v =>
         {
             s.OverlayMatchScore = v;

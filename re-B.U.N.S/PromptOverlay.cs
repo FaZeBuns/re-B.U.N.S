@@ -345,7 +345,7 @@ public sealed class PromptIconStore
 public enum OverlayState { Off, NotLocked, NoIcons, NoTarget, Scanning, Error }
 
 /// <summary>A shown label. Cx/Cy: sub-pixel icon centre (target-relative px); Stamp: capture time (Stopwatch ticks).</summary>
-public readonly record struct PromptHit(PadTarget Target, Drw.Rectangle Rect, double Cx, double Cy, long Stamp);
+public readonly record struct PromptHit(PadTarget Target, Drw.Rectangle Rect, double Cx, double Cy, long Stamp, string Text = null);
 
 /// <summary>What the overlay should show: hits are relative to <see cref="TargetRect"/> (physical pixels).</summary>
 public sealed record PromptSnapshot(Drw.Rectangle TargetRect, PromptHit[] Hits, string Scenario);
@@ -394,6 +394,75 @@ public sealed class PromptDetector : IDisposable
         public Tpl Tpl;
         public STpl S;                  // template at the size currently matched
         public STpl[] Sizes;            // S and one size step either side (full-res), for growing/shrinking prompts
+        public string Text;             // the prompt's words (OCR), null = not read yet
+        public long OcrAt; public bool OcrBusy; public int OcrTries;
+    }
+
+    // ---- Prompt text (Windows OCR): the words beside each icon, read on the scan thread's frame, recognised off-thread ----
+    Windows.Media.Ocr.OcrEngine _ocr; bool _ocrFailedLogged;
+    readonly HashSet<string> _ocrLogged = new();
+
+    static string CleanOcr(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var t = System.Text.RegularExpressions.Regex.Replace(raw.Replace('\r', ' ').Replace('\n', ' '), @"\s+", " ").Trim(' ', '.', ',', '|', '-', '_', '\'', '"');
+        int letters = t.Count(char.IsLetter);
+        return t.Length is >= 3 and <= 40 && letters >= 3 && letters * 2 >= t.Length ? t : null;
+    }
+
+    /// <summary>Scan thread: for icons whose words haven't been read (or are due a refresh), crop the area to the icon's right and queue OCR.</summary>
+    void QueueOcr(long now)
+    {
+        List<(Track Tr, byte[] Px, int W, int H, bool Invert)> jobs = null;
+        lock (_sync)
+        {
+            foreach (var tr in _tracks)
+            {
+                if (tr.OcrBusy || tr.OcrTries >= 6 || now - tr.OcrAt < (tr.Text == null ? 1500 : 15000)) continue;
+                int ih = tr.Rect.Height;
+                int x0 = tr.Rect.Right + ih / 4, y0 = Math.Max(0, tr.Rect.Y - ih / 6);
+                int cw = Math.Min(ih * 14, _gray.Width - x0), ch = Math.Min(ih + ih / 3, _gray.Height - y0);
+                tr.OcrAt = now;
+                if (cw < ih * 2 || ch < 8) continue;
+                bool invert = tr.Text == null && (tr.OcrTries & 1) == 1;
+                using var roi = new Cv.Mat(_gray, new Cv.Rect(x0, y0, cw, ch));
+                using var up = new Cv.Mat();
+                double sc = Math.Max(1.0, 48.0 / ch);
+                Cv.Cv2.Resize(roi, up, new Cv.Size(), sc, sc, Cv.InterpolationFlags.Cubic);
+                if (invert) Cv.Cv2.BitwiseNot(up, up);
+                using var bgra = new Cv.Mat();
+                Cv.Cv2.CvtColor(up, bgra, Cv.ColorConversionCodes.GRAY2BGRA);
+                var data = new byte[bgra.Width * bgra.Height * 4];
+                Marshal.Copy(bgra.Data, data, 0, data.Length);
+                tr.OcrBusy = true;
+                (jobs ??= new()).Add((tr, data, bgra.Width, bgra.Height, invert));
+            }
+        }
+        if (jobs == null) return;
+        foreach (var j in jobs) _ = System.Threading.Tasks.Task.Run(() => RunOcr(j.Tr, j.Px, j.W, j.H));
+    }
+
+    async System.Threading.Tasks.Task RunOcr(Track tr, byte[] data, int w, int h)
+    {
+        try
+        {
+            _ocr ??= Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages()
+                  ?? Windows.Media.Ocr.OcrEngine.TryCreateFromLanguage(new Windows.Globalization.Language("en-US"));
+            if (_ocr == null)
+            {
+                if (!_ocrFailedLogged) { _ocrFailedLogged = true; PromptLog.Write("Prompt text: Windows has no OCR language installed (Settings > Time & language > Language & region)."); }
+                tr.OcrTries = 99; return;
+            }
+            using var bmp = Windows.Graphics.Imaging.SoftwareBitmap.CreateCopyFromBuffer(
+                System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(data),
+                Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, w, h, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
+            var res = await _ocr.RecognizeAsync(bmp);
+            string t = CleanOcr(res.Text);
+            lock (_sync) { if (t != null) { tr.Text = t; tr.OcrTries = 0; } else if (tr.Text == null) tr.OcrTries++; }
+            if (t != null && _ocrLogged.Add(tr.Target + "|" + t)) PromptLog.Write($"Prompt text: {tr.Target} -> \"{t}\"");
+        }
+        catch (Exception ex) { if (!_ocrFailedLogged) { _ocrFailedLogged = true; PromptLog.Write("Prompt text reading failed", ex); } tr.OcrTries = 99; }
+        finally { tr.OcrBusy = false; }
     }
 
     static void Place(Track tr, Drw.Rectangle r, long stamp)
@@ -880,6 +949,7 @@ public sealed class PromptDetector : IDisposable
             MergeHits(now, thr, c0);
             PublishIfChanged(r);
         }
+        if (set.OverlayReadText) { try { QueueOcr(now); } catch (Exception ex) { PromptLog.Write("Prompt text queue failed", ex); } }
         // The vehicle / sample check (a neural-network pass, 30-100 ms now and then) runs AFTER the labels are published,
         // so it never delays them.
         long h0 = Stopwatch.GetTimestamp();
@@ -1247,6 +1317,7 @@ public sealed class PromptDetector : IDisposable
         {
             hc.Add(t.Target); hc.Add(t.Rect.Width); hc.Add(t.Rect.Height);
             hc.Add((int)Math.Round(t.Cx * 4)); hc.Add((int)Math.Round(t.Cy * 4)); // quarter-pixel moves publish
+            hc.Add(t.Text);
         }
         int sig = hc.ToHashCode();
         if (_tracks.Count == 0)
@@ -1256,7 +1327,7 @@ public sealed class PromptDetector : IDisposable
         }
         if (_published && sig == _lastSig) return;
         _published = true; _lastSig = sig;
-        _publish(new PromptSnapshot(r, _tracks.Select(t => new PromptHit(t.Target, t.Rect, t.Cx, t.Cy, t.Stamp)).ToArray(), scen));
+        _publish(new PromptSnapshot(r, _tracks.Select(t => new PromptHit(t.Target, t.Rect, t.Cx, t.Cy, t.Stamp, t.Text)).ToArray(), scen));
     }
 
     /// <summary>Fast path: icons are bright glyphs, so only match templates around bright blobs of roughly icon size.</summary>
@@ -1822,6 +1893,22 @@ public sealed class PromptOverlayWindow : Window
         return keep.Count == s.Hits.Length ? s : s with { Hits = keep.ToArray() };
     }
 
+    static string CaptionOf(PromptHit h) => AppSettings.Instance.OverlayShowText && AppSettings.Instance.OverlayReadText && !string.IsNullOrEmpty(h.Text) ? h.Text : null;
+
+    /// <summary>The badge with the prompt's words under it. Same width / height as the badge (the words overflow below), so it still centres on the icon.</summary>
+    static FrameworkElement WithCaption(FrameworkElement badge, string text, double h)
+    {
+        var host = new Canvas { Width = badge.Width, Height = badge.Height };
+        host.Children.Add(badge);
+        var tb = new TextBlock { Text = text, Foreground = Brushes.White, FontSize = Math.Max(10, h * 0.3), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.NoWrap };
+        var box = new Border { Background = new SolidColorBrush(Color.FromArgb(0xB4, 0x14, 0x0A, 0x1A)), CornerRadius = new CornerRadius(3), Padding = new Thickness(5, 1, 5, 1), Child = tb, Opacity = badge.Opacity };
+        box.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        Canvas.SetLeft(box, (badge.Width - box.DesiredSize.Width) / 2);
+        Canvas.SetTop(box, badge.Height + 3);
+        host.Children.Add(box);
+        return host;
+    }
+
     void Render(PromptSnapshot s)
     {
         s = ApplyMinimal(s);
@@ -1836,7 +1923,7 @@ public sealed class PromptOverlayWindow : Window
         }
 
         var labels = s.Hits.Select(h => LabelFor(h.Target, s.Scenario)).ToArray();
-        string sig = AppSettings.Instance.LabelLookSig + "|" + s.TargetRect + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{h.Rect.Width}x{h.Rect.Height}@{Math.Round(h.Cx * 4)},{Math.Round(h.Cy * 4)}:{labels[i].Text}"));
+        string sig = AppSettings.Instance.LabelLookSig + "|" + s.TargetRect + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{h.Rect.Width}x{h.Rect.Height}@{Math.Round(h.Cx * 4)},{Math.Round(h.Cy * 4)}:{labels[i].Text}:{CaptionOf(h)}"));
         if (IsVisible && sig == _lastSig) return;
         _lastSig = sig;
 
@@ -1883,7 +1970,7 @@ public sealed class PromptOverlayWindow : Window
         }
 
         // Same labels in the same order: only feed the new positions to the existing badges.
-        string layoutSig = AppSettings.Instance.LabelLookSig + "|" + dpi + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{hDips[i]}:{labels[i].Text}"));
+        string layoutSig = AppSettings.Instance.LabelLookSig + "|" + dpi + "|" + string.Join(";", s.Hits.Select((h, i) => $"{h.Target}:{hDips[i]}:{labels[i].Text}:{CaptionOf(h)}"));
         bool sameOrder = _canvas.Children.Count == n && _motion.Count == n;
         for (int i = 0; sameOrder && i < n; i++) sameOrder = ReferenceEquals(match[i], _motion[i]);
         if (layoutSig == _layoutSig && sameOrder)
@@ -1901,8 +1988,10 @@ public sealed class PromptOverlayWindow : Window
         for (int i = 0; i < n; i++)
         {
             var (_, unmapped, keys, combo) = labels[i];
-            var badge = KeyIcons.Build(keys, hDips[i], unmapped, ppd, combo); // keycaps / mouse icons, centred on the icon
+            FrameworkElement badge = KeyIcons.Build(keys, hDips[i], unmapped, ppd, combo); // keycaps / mouse icons, centred on the icon
             badge.Opacity = Math.Clamp(AppSettings.Instance.LabelOpacity, 20, 100) / 100.0;
+            string cap = CaptionOf(s.Hits[i]);
+            if (cap != null) badge = WithCaption(badge, cap, hDips[i]);
             var m = match[i];
             if (m == null)
             {
