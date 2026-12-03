@@ -1974,10 +1974,10 @@ public partial class MainWindow : Window
         st.SelectionChanged += (_, _) => { p.Mouse.Stick = (MouseStick)st.SelectedItem; Changed(); };
         c2.Children.Add(st);
 
-        AddSlider(c2, "Horizontal sensitivity", 1, 60, p.Mouse.SensitivityX, v => p.Mouse.SensitivityX = v);
-        AddSlider(c2, "Vertical sensitivity", 1, 60, p.Mouse.SensitivityY, v => p.Mouse.SensitivityY = v);
+        AddSliderStep(c2, "Horizontal sensitivity", 1, 60, p.Mouse.SensitivityX, v => p.Mouse.SensitivityX = v, 0.1);
+        AddSliderStep(c2, "Vertical sensitivity", 1, 60, p.Mouse.SensitivityY, v => p.Mouse.SensitivityY = v, 0.1);
         AddSlider(c2, "Anti-deadzone % — skips the game's stick deadzone (0 if GTA's deadzone is 0; lower it if small moves overshoot)", 0, 60, p.Mouse.AntiDeadzone, v => p.Mouse.AntiDeadzone = v);
-        AddSlider(c2, "Response curve — 1 = linear, below 1 = faster start, above 1 = finer small moves", 0.3, 3.0, p.Mouse.Curve, v => p.Mouse.Curve = v);
+        AddSliderStep(c2, "Response curve — 1 = linear, below 1 = faster start, above 1 = finer small moves", 0.3, 3.0, p.Mouse.Curve, v => p.Mouse.Curve = v, 0.05);
         AddSlider(c2, "Smoothing (ms) — lower = snappier, higher = smoother", 0, 60, p.Mouse.SmoothingMs, v => p.Mouse.SmoothingMs = v);
         AddSlider(c2, "Flick carry (ms) — fast flicks keep turning until the camera catches up (0 = off)", 0, 500, p.Mouse.FlickCarryMs, v => p.Mouse.FlickCarryMs = v);
         AddCheck(c2, "Invert vertical look", p.Mouse.InvertY, v => p.Mouse.InvertY = v);
@@ -2029,7 +2029,12 @@ public partial class MainWindow : Window
             parent.Children.Add(c);
         }
         static void AddSlider(StackPanel parent, string t, double min, double max, double v, Action<double> set)
+            => AddSliderStep(parent, t, min, max, v, set, 0);
+
+        /// <summary>Slider + typed box + (−)(+) buttons that nudge by <paramref name="step"/> (0 = pick one from the range).</summary>
+        static void AddSliderStep(StackPanel parent, string t, double min, double max, double v, Action<double> set, double step)
         {
+            if (step <= 0) step = max - min >= 200 ? 5 : max - min >= 50 ? 1 : max - min >= 2 ? 0.1 : 0.01;
             static string Fmt(double x) => x.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
 
             var lbl = new TextBlock
@@ -2053,12 +2058,25 @@ public partial class MainWindow : Window
                 ToolTip = $"Type a value ({Fmt(min)}–{Fmt(max)}) and press Enter"
             };
             var head = new DockPanel { Width = 440, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 2), LastChildFill = true };
+            System.Windows.Controls.Primitives.RepeatButton Nudge(string txt, int dir)
+            {
+                var b = new System.Windows.Controls.Primitives.RepeatButton { Content = txt, Width = 22, Height = 22, Padding = new Thickness(0), Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Bottom, Delay = 400, Interval = 60,
+                    ToolTip = $"{(dir < 0 ? "Lower" : "Raise")} by {Fmt(step)} (hold to keep going)" };
+                return b;
+            }
+            var plus = Nudge("+", 1); var minus = Nudge("−", -1);
+            DockPanel.SetDock(plus, Dock.Right);
             DockPanel.SetDock(box, Dock.Right);
+            DockPanel.SetDock(minus, Dock.Right);
+            head.Children.Add(plus);
             head.Children.Add(box);
+            head.Children.Add(minus);
             head.Children.Add(lbl);
 
             var s = new Slider { Minimum = min, Maximum = max, Value = v, Width = 440, HorizontalAlignment = HorizontalAlignment.Left };
-            if (max - min >= 50) { s.TickFrequency = 1; s.IsSnapToTickEnabled = true; } // whole numbers for wide ranges
+            if (step >= 1) { s.TickFrequency = step; s.IsSnapToTickEnabled = true; } // whole numbers for wide ranges
+            plus.Click += (_, _) => s.Value = Math.Round(Math.Clamp(s.Value + step, min, max), 3);
+            minus.Click += (_, _) => s.Value = Math.Round(Math.Clamp(s.Value - step, min, max), 3);
             s.ValueChanged += (_, e) =>
             {
                 set(Math.Round(e.NewValue, 2));
