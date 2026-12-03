@@ -168,6 +168,7 @@ public partial class MainWindow
             _ovSaveTimer?.Start();
         });
         c.Children.Add(Hint("Both apply live while you play. Defaults: prediction 35 ms, stiffness 13."));
+        addCheck(c, "Low-latency label drawing (experimental) - GPU compositor instead of a layered window", s.LowLatencyOverlay, v => { s.LowLatencyOverlay = v; s.Save(); });
 
         c = card("XBOX STREAM PICTURE");
         addSlider(c, "Sharpening for the play.xbox window (0 = off; 30-50 is a good start)", 0, 100, Math.Clamp(s.StreamSharpen, 0, 100), v =>

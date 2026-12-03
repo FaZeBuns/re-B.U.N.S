@@ -47,6 +47,7 @@ public class AppSettings
     public string OverlayTargetTitle { get; set; } = "";   // prefer the window of that app whose title contains this (e.g. "xbox")
     public double LabelLeadMs { get; set; } = 35;      // how far ahead of the last picture the label aims (ms)
     public double LabelStiffness { get; set; } = 13;   // spring stiffness x100: higher = tracks closer, shakes more
+    public bool LowLatencyOverlay { get; set; } = false; // draw labels with DirectComposition (experimental)
     public bool StreamSharpenEnhanced { get; set; } = true; // edge-aware (AMD CAS, WebGL) sharpening instead of the simple filter; costs about one frame of delay
     public double StreamSharpen { get; set; } = 0; // 0 = off; 0..100 sharpening on the play.xbox video
     public bool HideStreamStatsStrip { get; set; } = false; // paint over the stream-stats strip at the top of the play.xbox window (only when its stats overlay is on)

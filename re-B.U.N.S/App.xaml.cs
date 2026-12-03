@@ -45,6 +45,7 @@ public partial class App : System.Windows.Application
         }
 
         Perf.Apply();
+        if (e.Args.Contains("--overlay-selftest")) { DCompOverlay.SelfTest(this); return; }
         base.OnStartup(e);
     }
 

@@ -1718,7 +1718,7 @@ public sealed class PromptOverlayWindow : Window
         Left = -32000; Top = -32000; Width = 10; Height = 10;
         _canvas.RenderTransform = _shift;
         Content = _canvas;
-        Closed += (_, _) => StopAnimating();
+        Closed += (_, _) => { StopAnimating(); _dc?.Dispose(); _dc = null; };
         SourceInitialized += (_, _) =>
         {
             var h = new WindowInteropHelper(this).Handle;
@@ -1734,6 +1734,28 @@ public sealed class PromptOverlayWindow : Window
     }
 
     bool _captureVisible;
+    DCompOverlay _dc;      // low-latency path (DirectComposition); null = the WPF window draws the badges
+    bool _dcFailed;
+
+    /// <summary>Creates / drops the DirectComposition overlay to match the setting. True while it is in use.</summary>
+    bool UseDc(Drw.Rectangle rect, double ppd)
+    {
+        if (!AppSettings.Instance.LowLatencyOverlay || _dcFailed)
+        {
+            if (_dc != null) { _dc.Dispose(); _dc = null; _layoutSig = null; }
+            return false;
+        }
+        if (_dc == null)
+        {
+            _dc = DCompOverlay.TryCreate(rect);
+            if (_dc == null) { _dcFailed = true; return false; }
+            _dc.SetCaptureVisible(_captureVisible);
+            _layoutSig = null;
+            PromptLog.Write("Low-latency overlay (DirectComposition) in use.");
+        }
+        _dc.Ppd = ppd; _dc.SetRect(rect);
+        return true;
+    }
 
     /// <summary>
     /// Show the overlay to screen captures (Discord / OBS screen share, recordings) or hide it from them. Only safe
@@ -1742,6 +1764,7 @@ public sealed class PromptOverlayWindow : Window
     public void SetCaptureVisible(bool visible)
     {
         if (visible == _captureVisible) return;
+        _dc?.SetCaptureVisible(visible);
         var h = new WindowInteropHelper(this).Handle;
         if (h == IntPtr.Zero) return;
         if (OvNative.SetWindowDisplayAffinity(h, visible ? OvNative.WDA_NONE : OvNative.WDA_EXCLUDEFROMCAPTURE)) _captureVisible = visible;
@@ -1807,6 +1830,7 @@ public sealed class PromptOverlayWindow : Window
         {
             if (_canvas.Children.Count > 0) _canvas.Children.Clear();
             _motion.Clear(); StopAnimating();
+            _dc?.SetBadges(Array.Empty<FrameworkElement>());
             _lastSig = null; _layoutSig = null;
             if (IsVisible) PlaceView(new WindowInteropHelper(this).Handle); // shrink to 1 px: nothing over the game
             return;
@@ -1833,6 +1857,7 @@ public sealed class PromptOverlayWindow : Window
         if (dpi < 24) dpi = VisualTreeHelper.GetDpi(this).PixelsPerInchX;
         double k = 96.0 / dpi, ppd = dpi / 96.0;
         if (k != _k) { _k = k; _viewDip = Rect.Empty; }
+        bool dc = UseDc(_placedRect, ppd);
 
         // Match each hit to the label already showing that button nearby (hits may come in any order).
         int n = s.Hits.Length;
@@ -1866,7 +1891,7 @@ public sealed class PromptOverlayWindow : Window
         if (layoutSig == _layoutSig && sameOrder)
         {
             for (int i = 0; i < n; i++) Measure(_motion[i], s.Hits[i], k);
-            EnsureView(hwnd);
+            if (!dc) EnsureView(hwnd);
             StartAnimating();
             return;
         }
@@ -1874,6 +1899,7 @@ public sealed class PromptOverlayWindow : Window
 
         // Rebuild the badges; labels that already existed keep their motion (no jump, no lost velocity).
         _canvas.Children.Clear();
+        var made = new List<FrameworkElement>(n);
         var motions = new List<Motion>(n);
         for (int i = 0; i < n; i++)
         {
@@ -1890,10 +1916,16 @@ public sealed class PromptOverlayWindow : Window
             Canvas.SetLeft(badge, m.X - badge.Width / 2);
             Canvas.SetTop(badge, m.Y - badge.Height / 2);
             _canvas.Children.Add(badge);
+            made.Add(badge);
             motions.Add(m);
         }
         _motion.Clear(); _motion.AddRange(motions);
-        EnsureView(hwnd);
+        if (dc)
+        {
+            try { _dc.SetBadges(made); for (int i = 0; i < _motion.Count; i++) _dc.Place(i, _motion[i].X, _motion[i].Y); _dc.Commit(); }
+            catch (Exception ex) { PromptLog.Write("Low-latency overlay failed; going back to the normal one", ex); _dcFailed = true; _dc.Dispose(); _dc = null; _layoutSig = null; }
+        }
+        if (_dc == null) EnsureView(hwnd);
         StartAnimating();
     }
 
@@ -2008,11 +2040,11 @@ public sealed class PromptOverlayWindow : Window
             double px = m.TX + m.VX * la, py = m.TY + m.VY * la;
             Spring(ref m.X, ref m.U, px, lead ? m.VX : 0, dt);
             Spring(ref m.Y, ref m.W, py, lead ? m.VY : 0, dt);
-            var b = (FrameworkElement)_canvas.Children[i];
-            Canvas.SetLeft(b, m.X - b.Width / 2); Canvas.SetTop(b, m.Y - b.Height / 2);
+            if (_dc != null) _dc.Place(i, m.X, m.Y);
+            else { var b = (FrameworkElement)_canvas.Children[i]; Canvas.SetLeft(b, m.X - b.Width / 2); Canvas.SetTop(b, m.Y - b.Height / 2); }
             if (Math.Abs(px - m.X) > 0.2 || Math.Abs(py - m.Y) > 0.2 || Math.Abs(m.U) + Math.Abs(m.W) > 0.002 || age < 150) moving = true;
         }
-        EnsureView(new WindowInteropHelper(this).Handle);
+        if (_dc != null) _dc.Commit(); else EnsureView(new WindowInteropHelper(this).Handle);
         if (!moving) StopAnimating(); // idle: no per-frame work while labels sit still
     }
 }
