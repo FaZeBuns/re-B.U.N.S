@@ -14,6 +14,7 @@ public enum PadTarget
     RStickUp, RStickDown, RStickLeft, RStickRight,
     RStickRotate, // overlay only ("rotate the right stick" prompt, e.g. the key cloner); never sent to the pad
     RStickUpDown, // overlay only ("move the right stick up/down" prompt, e.g. scrolling); never sent to the pad
+    Focus,        // presses L3 + R3 together. Its own target, so its key (Caps) is never shown as the L3 / R3 key on the overlay
 }
 
 public static class PadTargets
@@ -101,6 +102,7 @@ public static class ControllerNames
             PadTarget.RStickRight => "Right Stick →",
             PadTarget.RStickRotate => "Right Stick ⟳",
             PadTarget.RStickUpDown => "Right Stick ↕",
+            PadTarget.Focus => "Focus (L3 + R3)",
             _ => target.ToString()
         },
         _ => target switch
@@ -132,6 +134,7 @@ public static class ControllerNames
             PadTarget.RStickRight => "Right Stick →",
             PadTarget.RStickRotate => "Right Stick ⟳",
             PadTarget.RStickUpDown => "Right Stick ↕",
+            PadTarget.Focus => "Focus (L3 + R3)",
             _ => target.ToString()
         }
     };
@@ -159,6 +162,7 @@ public static class ControllerNames
             PadTarget.DRight => "✚→",
             PadTarget.LStickUp or PadTarget.LStickDown or PadTarget.LStickLeft or PadTarget.LStickRight => "L",
             PadTarget.RStickUp or PadTarget.RStickDown or PadTarget.RStickLeft or PadTarget.RStickRight => "R",
+            PadTarget.Focus => "L3+R3",
             _ => target.ToString()
         },
         _ => target switch
@@ -182,6 +186,7 @@ public static class ControllerNames
             PadTarget.DRight => "✚→",
             PadTarget.LStickUp or PadTarget.LStickDown or PadTarget.LStickLeft or PadTarget.LStickRight => "L",
             PadTarget.RStickUp or PadTarget.RStickDown or PadTarget.RStickLeft or PadTarget.RStickRight => "R",
+            PadTarget.Focus => "L3+R3",
             _ => target.ToString()
         }
     };
@@ -259,7 +264,22 @@ public class Profile
 
     /// <summary>Bumped whenever the built-in preset bindings change so saved copies get refreshed.</summary>
     public int PresetVersion { get; set; }
-    public const int CurrentPresetVersion = 2;
+    public const int CurrentPresetVersion = 3;
+    /// <summary>Presets saved before this version get their bindings rebuilt; newer ones only get additions (3: Caps = Focus).</summary>
+    const int RebuildBelowPresetVersion = 2;
+
+    /// <summary>Saved profiles get the Focus (L3 + R3) bind on Caps once, unless they already have a Focus bind or use Caps.</summary>
+    public bool FocusBindAdded { get; set; }
+
+    bool AddFocusBindOnce()
+    {
+        if (FocusBindAdded) return false;
+        FocusBindAdded = true;
+        if (!Bindings.Any(b => b.Target == PadTarget.Focus) &&
+            !Bindings.Any(b => string.Equals(b.Input, "Capital", StringComparison.OrdinalIgnoreCase)))
+            Bindings.Add(new Binding { Input = "Capital", Target = PadTarget.Focus, Note = "FOCUS (L3 + R3)", Scenario = "All" });
+        return true;
+    }
 
     static readonly JsonSerializerOptions Json = new()
     {
@@ -471,13 +491,16 @@ public class Profile
                 // Built-in preset saved by an older version: refresh its bindings (keeps the user's
                 // mouse tuning, controller type, processes and options).
                 var builtIn = GtaLayouts.FirstOrDefault(x => x.Id == p.LayoutId);
+                bool dirty = false;
                 if (builtIn != null && p.PresetVersion < CurrentPresetVersion &&
                     string.Equals(p.Name, builtIn.ProfileName, StringComparison.OrdinalIgnoreCase))
                 {
-                    p.Bindings = CreateGta6Preset(p.LayoutId).Bindings;
+                    if (p.PresetVersion < RebuildBelowPresetVersion) p.Bindings = CreateGta6Preset(p.LayoutId).Bindings;
                     p.PresetVersion = CurrentPresetVersion;
-                    try { p.Save(); } catch { }
+                    dirty = true;
                 }
+                dirty |= p.AddFocusBindOnce(); // keeps the user's own edits: only adds Caps = Focus
+                if (dirty) try { p.Save(); } catch { }
                 list.Add(p);
             }
             catch { }
@@ -510,6 +533,7 @@ public class Profile
             Name = info.ProfileName,
             LayoutId = info.Id,
             PresetVersion = CurrentPresetVersion,
+            FocusBindAdded = true,
             Processes = { "Greenlight.exe", "XboxPcApp.exe", "GameBar.exe", "chrome.exe", "msedge.exe", "brave.exe", "GTA6.exe", "PlayGTA6.exe" },
         };
         void B(string k, PadTarget t, string n = "", KeyActivator act = KeyActivator.Regular, BindMode mode = BindMode.Hold, string sc = "All") =>
@@ -539,6 +563,7 @@ public class Profile
             B("T",           PadTarget.DRight,      "Detonate / Partner Menu (D-Right)", sc: "All");
             B("Down",        PadTarget.DDown,       "Objective / Quick Nav (D-Down)", sc: "All");
             B("Z",           PadTarget.DDown,       "Objective / Quick Nav (D-Down)", sc: "All");
+            B("Capital",     PadTarget.Focus,       "FOCUS (L3 + R3)", sc: "All");
 
             // On Foot Scenario
             B("Tab",         PadTarget.LB,          "Weapon Wheel / Holster (LB)", sc: "On Foot");
@@ -612,6 +637,7 @@ public class Profile
         B("Z", PadTarget.DDown, "Tap: OBJECTIVE / MINIMAP · Hold: QUICK NAVIGATION");
         B("Right", PadTarget.DRight, "Tap: DETONATE EXPLOSIVES · Hold: PARTNER MENU");
         B("T", PadTarget.DRight, "Tap: DETONATE EXPLOSIVES · Hold: PARTNER MENU");
+        B("Capital", PadTarget.Focus, "FOCUS (L3 + R3)");
 
         switch (id)
         {

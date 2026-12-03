@@ -68,6 +68,7 @@ public static class InputNames
                 PadTarget.LStickUp => "L3↑", PadTarget.LStickDown => "L3↓", PadTarget.LStickLeft => "L3←", PadTarget.LStickRight => "L3→",
                 PadTarget.RStickUp => "R3↑", PadTarget.RStickDown => "R3↓", PadTarget.RStickLeft => "R3←", PadTarget.RStickRight => "R3→",
                 PadTarget.DUp => "D↑", PadTarget.DDown => "D↓", PadTarget.DLeft => "D←", PadTarget.DRight => "D→",
+                PadTarget.Focus => "L3+R3",
                 _ => t.ToString()
             };
         }
@@ -76,6 +77,7 @@ public static class InputNames
             PadTarget.LStickUp => "LS↑", PadTarget.LStickDown => "LS↓", PadTarget.LStickLeft => "LS←", PadTarget.LStickRight => "LS→",
             PadTarget.RStickUp => "RS↑", PadTarget.RStickDown => "RS↓", PadTarget.RStickLeft => "RS←", PadTarget.RStickRight => "RS→",
             PadTarget.DUp => "D↑", PadTarget.DDown => "D↓", PadTarget.DLeft => "D←", PadTarget.DRight => "D→",
+            PadTarget.Focus => "L3+R3",
             _ => t.ToString()
         };
     }
@@ -736,6 +738,7 @@ public sealed class Engine : IDisposable
                             case PadTarget.RStickDown: ry -= a; break;
                             case PadTarget.RStickLeft: rx -= a; break;
                             case PadTarget.RStickRight: rx += a; break;
+                            case PadTarget.Focus: btnMask |= (1u << (int)PadTarget.LS) | (1u << (int)PadTarget.RS); break;
                             default: btnMask |= 1u << (int)b.Target; break;
                         }
                     }
