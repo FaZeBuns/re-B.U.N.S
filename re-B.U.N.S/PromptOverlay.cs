@@ -1675,7 +1675,7 @@ public sealed class PromptOverlayWindow : Window
     readonly List<Motion> _motion = new();
 
     static double NowMs() => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency; // same clock as capture stamps
-    double _lastFrameMs, _lastUpkeepMs;
+    double _lastFrameMs;
     bool _animating;
     // Label motion = critically damped spring toward the icon position extrapolated to "now" (with the icon's velocity
     // fed forward), so the label's speed changes smoothly instead of jumping at every new stream frame.
@@ -1718,7 +1718,7 @@ public sealed class PromptOverlayWindow : Window
         Left = -32000; Top = -32000; Width = 10; Height = 10;
         _canvas.RenderTransform = _shift;
         Content = _canvas;
-        Closed += (_, _) => { StopAnimating(); _dc?.Dispose(); _dc = null; };
+        Closed += (_, _) => StopAnimating();
         SourceInitialized += (_, _) =>
         {
             var h = new WindowInteropHelper(this).Handle;
@@ -1734,28 +1734,6 @@ public sealed class PromptOverlayWindow : Window
     }
 
     bool _captureVisible;
-    DCompOverlay _dc;      // low-latency path (DirectComposition); null = the WPF window draws the badges
-    bool _dcFailed;
-
-    /// <summary>Creates / drops the DirectComposition overlay to match the setting. True while it is in use.</summary>
-    bool UseDc(Drw.Rectangle rect, double ppd)
-    {
-        if (!AppSettings.Instance.LowLatencyOverlay || _dcFailed)
-        {
-            if (_dc != null) { _dc.Dispose(); _dc = null; _layoutSig = null; }
-            return false;
-        }
-        if (_dc == null)
-        {
-            _dc = DCompOverlay.TryCreate(new Drw.Rectangle(rect.X, rect.Y, 1, 1));
-            if (_dc == null) { _dcFailed = true; return false; }
-            _dc.SetCaptureVisible(_captureVisible);
-            _layoutSig = null; _viewDip = Rect.Empty;
-            PromptLog.Write("Low-latency overlay (DirectComposition) in use.");
-        }
-        _dc.Ppd = ppd;
-        return true;
-    }
 
     /// <summary>
     /// Show the overlay to screen captures (Discord / OBS screen share, recordings) or hide it from them. Only safe
@@ -1764,7 +1742,6 @@ public sealed class PromptOverlayWindow : Window
     public void SetCaptureVisible(bool visible)
     {
         if (visible == _captureVisible) return;
-        _dc?.SetCaptureVisible(visible);
         var h = new WindowInteropHelper(this).Handle;
         if (h == IntPtr.Zero) return;
         if (OvNative.SetWindowDisplayAffinity(h, visible ? OvNative.WDA_NONE : OvNative.WDA_EXCLUDEFROMCAPTURE)) _captureVisible = visible;
@@ -1830,7 +1807,6 @@ public sealed class PromptOverlayWindow : Window
         {
             if (_canvas.Children.Count > 0) _canvas.Children.Clear();
             _motion.Clear(); StopAnimating();
-            _dc?.SetBadges(Array.Empty<FrameworkElement>());
             _lastSig = null; _layoutSig = null;
             if (IsVisible) PlaceView(new WindowInteropHelper(this).Handle); // shrink to 1 px: nothing over the game
             return;
@@ -1857,7 +1833,6 @@ public sealed class PromptOverlayWindow : Window
         if (dpi < 24) dpi = VisualTreeHelper.GetDpi(this).PixelsPerInchX;
         double k = 96.0 / dpi, ppd = dpi / 96.0;
         if (k != _k) { _k = k; _viewDip = Rect.Empty; }
-        bool dc = UseDc(_placedRect, ppd);
 
         // Match each hit to the label already showing that button nearby (hits may come in any order).
         int n = s.Hits.Length;
@@ -1899,7 +1874,6 @@ public sealed class PromptOverlayWindow : Window
 
         // Rebuild the badges; labels that already existed keep their motion (no jump, no lost velocity).
         _canvas.Children.Clear();
-        var made = new List<FrameworkElement>(n);
         var motions = new List<Motion>(n);
         for (int i = 0; i < n; i++)
         {
@@ -1916,16 +1890,10 @@ public sealed class PromptOverlayWindow : Window
             Canvas.SetLeft(badge, m.X - badge.Width / 2);
             Canvas.SetTop(badge, m.Y - badge.Height / 2);
             _canvas.Children.Add(badge);
-            made.Add(badge);
             motions.Add(m);
         }
         _motion.Clear(); _motion.AddRange(motions);
-        if (dc)
-        {
-            try { _dc.SetBadges(made); EnsureView(hwnd); for (int i = 0; i < _motion.Count; i++) _dc.Place(i, _motion[i].X, _motion[i].Y); _dc.Commit(); }
-            catch (Exception ex) { PromptLog.Write("Low-latency overlay failed; going back to the normal one", ex); _dcFailed = true; _dc.Dispose(); _dc = null; _layoutSig = null; }
-        }
-        if (_dc == null) EnsureView(hwnd);
+        EnsureView(hwnd);
         StartAnimating();
     }
 
@@ -1955,8 +1923,7 @@ public sealed class PromptOverlayWindow : Window
         if (x1 == _placedRect.Width) _viewDip.Width += 1e5;
         if (y1 == _placedRect.Height) _viewDip.Height += 1e5;
         _shift.X = -x0 * _k; _shift.Y = -y0 * _k;
-        var scr = new Drw.Rectangle(_placedRect.X + x0, _placedRect.Y + y0, x1 - x0, y1 - y0);
-        if (_dc != null) _dc.SetRect(scr, x0, y0); else OvNative.SetTopmostPx(hwnd, scr);
+        OvNative.SetTopmostPx(hwnd, new Drw.Rectangle(_placedRect.X + x0, _placedRect.Y + y0, x1 - x0, y1 - y0));
     }
 
     /// <summary>No labels: a 1 px window at the game window's corner (stays shown: re-showing a transparent window flashes).</summary>
@@ -1966,9 +1933,7 @@ public sealed class PromptOverlayWindow : Window
         _viewPx = new Drw.Rectangle(0, 0, 1, 1);
         _viewDip = Rect.Empty;
         _shift.X = 0; _shift.Y = 0;
-        var one = new Drw.Rectangle(_placedRect.X, _placedRect.Y, 1, 1);
-        if (_dc != null) _dc.SetRect(one, 0, 0);
-        if (_dc == null || OvNative.GetDpiForWindow(hwnd) > 0) OvNative.SetTopmostPx(hwnd, one);
+        OvNative.SetTopmostPx(hwnd, new Drw.Rectangle(_placedRect.X, _placedRect.Y, 1, 1));
     }
 
     /// <summary>Feeds one new icon measurement (centre, capture time) into a label's motion state.</summary>
@@ -2043,16 +2008,11 @@ public sealed class PromptOverlayWindow : Window
             double px = m.TX + m.VX * la, py = m.TY + m.VY * la;
             Spring(ref m.X, ref m.U, px, lead ? m.VX : 0, dt);
             Spring(ref m.Y, ref m.W, py, lead ? m.VY : 0, dt);
-            { var b = (FrameworkElement)_canvas.Children[i]; Canvas.SetLeft(b, m.X - b.Width / 2); Canvas.SetTop(b, m.Y - b.Height / 2); }
+            var b = (FrameworkElement)_canvas.Children[i];
+            Canvas.SetLeft(b, m.X - b.Width / 2); Canvas.SetTop(b, m.Y - b.Height / 2);
             if (Math.Abs(px - m.X) > 0.2 || Math.Abs(py - m.Y) > 0.2 || Math.Abs(m.U) + Math.Abs(m.W) > 0.002 || age < 150) moving = true;
         }
         EnsureView(new WindowInteropHelper(this).Handle);
-        if (_dc != null && now - _lastUpkeepMs > 500)
-        {
-            _lastUpkeepMs = now; _dc.Upkeep();
-            if (_dc.Broken) { _dc.Dispose(); _dc = null; _layoutSig = null; _lastSig = null; _viewDip = Rect.Empty; return; }
-        }
-        if (_dc != null) { for (int i = 0; i < _motion.Count; i++) _dc.Place(i, _motion[i].X, _motion[i].Y); _dc.Commit(); }
         if (!moving) StopAnimating(); // idle: no per-frame work while labels sit still
     }
 }
