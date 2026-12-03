@@ -1114,6 +1114,7 @@ public sealed class PromptDetector : IDisposable
         if (delay >= 0 && delay < 1000) LabelDelayMs = LabelDelayMs == 0 ? delay : LabelDelayMs * 0.95 + delay * 0.05;
         // Lag that comes and goes: write each spike to crash.log (at most one line every 2 s) so it can be read afterwards
         double gap = _lastFollowAt == 0 ? 0 : (f0 - _lastFollowAt) * 1000.0 / Stopwatch.Frequency;
+        if (gap > 1000) gap = 0; // came back from an idle stretch (no labels): not a stall
         _lastFollowAt = f1;
         if ((fm > 12 || delay > 60 || gap > 120) && Environment.TickCount64 - _lastSpikeLog > 2000)
         {
@@ -1326,70 +1327,91 @@ public sealed class PromptDetector : IDisposable
             _cands.RemoveRange(MaxCandidates, _cands.Count - MaxCandidates);
         }
 
-        foreach (var (box, _, rawOnly) in _cands)
+        var cands = _cands.ToArray();
+        if (cands.Length < 8)
         {
-            // Stage 1: rough ranking at scan scale.
-            _rough.Clear();
-            foreach (var t in _tpls)
+            var one = new MatchBuf();
+            foreach (var (box, _, rawOnly) in cands) MatchOne(box, rawOnly, thr, one);
+            one.Res.Dispose();
+        }
+        else
+            // each candidate is independent: spread them over a few threads (scan time was 150-270 ms in busy scenes)
+            System.Threading.Tasks.Parallel.ForEach(cands,
+                new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 2, 4) },
+                () => new MatchBuf(), (c, _, buf) => { MatchOne(c.Box, c.RawOnly, thr, buf); return buf; }, b => b.Res.Dispose());
+    }
+
+    sealed class MatchBuf
+    {
+        public readonly Cv.Mat Res = new();
+        public readonly List<(Tpl T, int Q, double S)> Rough = new();
+        public readonly Dictionary<PadTarget, (double S, Drw.Rectangle R, Tpl T, int Q)> Per = new();
+    }
+
+    void MatchOne(Cv.Rect box, bool rawOnly, double thr, MatchBuf buf)
+    {
+        var res = buf.Res; var rough = buf.Rough; var per = buf.Per;
+        // Stage 1: rough ranking at scan scale.
+        rough.Clear();
+        foreach (var t in _tpls)
+        {
+            if (rawOnly && IsDpad(t)) continue;
+            if (!BlobScale(t, box, out double sc)) continue;
+            int q = (int)Math.Round(sc * ScaleSteps);
+            var st = ScaledAt(t, q);
+            if (st == null) continue;
+            double sq = (double)q / ScaleSteps;
+            int ex = box.X - (int)Math.Round(t.Blob.X * sq), ey = box.Y - (int)Math.Round(t.Blob.Y * sq);
+            // D-pad icons are one small white arm on a plain grey cross: almost any small bright square in the
+            // game has that shape and correlates well. Their absolute grey/white levels must match too.
+            if (IsDpad(t) && LevelDiff(_small, ex, ey, st, 1) > DpadLevelGateRough) continue;
+            var roiR = Clamp(new Cv.Rect(ex - 2, ey - 2, st.Img.Width + 4, st.Img.Height + 4), _small);
+            if (roiR.Width < st.Img.Width || roiR.Height < st.Img.Height) continue;
+            using var roi = new Cv.Mat(_small, roiR);
+            rough.Add((t, q, BestMatch(roi, st, res, out _)));
+        }
+        if (rough.Count == 0) return;
+        rough.Sort((x, y) => y.S.CompareTo(x.S));
+
+        // Stage 2: full resolution, 3 sizes, best 2 templates (+ the 3rd when its rough score is a near-tie with
+        // the 2nd: look-alike R / letter discs can otherwise push the right button out of the top 2).
+        per.Clear();
+        int nFine = Math.Min(rough.Count, rough.Count > 2 && rough[2].S >= rough[1].S - 0.03 ? 3 : 2);
+        for (int i = 0; i < nFine; i++)
+        {
+            var (t, q0, _) = rough[i];
+            for (int q = q0 - 1; q <= q0 + 1; q++)
             {
-                if (rawOnly && IsDpad(t)) continue;
-                if (!BlobScale(t, box, out double sc)) continue;
-                int q = (int)Math.Round(sc * ScaleSteps);
-                var st = ScaledAt(t, q);
+                var st = FullAt(t, q);
                 if (st == null) continue;
                 double sq = (double)q / ScaleSteps;
-                int ex = box.X - (int)Math.Round(t.Blob.X * sq), ey = box.Y - (int)Math.Round(t.Blob.Y * sq);
-                // D-pad icons are one small white arm on a plain grey cross: almost any small bright square in the
-                // game has that shape and correlates well. Their absolute grey/white levels must match too.
-                if (IsDpad(t) && LevelDiff(_small, ex, ey, st, 1) > DpadLevelGateRough) continue;
-                var roiR = Clamp(new Cv.Rect(ex - 2, ey - 2, st.Img.Width + 4, st.Img.Height + 4), _small);
+                int ex = (int)Math.Round((box.X - t.Blob.X * sq) / ScanScale), ey = (int)Math.Round((box.Y - t.Blob.Y * sq) / ScanScale);
+                int px = Math.Max(3, (int)Math.Round(st.Img.Width * 0.3)), py = Math.Max(3, (int)Math.Round(st.Img.Height * 0.3));
+                var roiR = Clamp(new Cv.Rect(ex - px, ey - py, st.Img.Width + 2 * px, st.Img.Height + 2 * py), _gray);
                 if (roiR.Width < st.Img.Width || roiR.Height < st.Img.Height) continue;
-                using var roi = new Cv.Mat(_small, roiR);
-                _rough.Add((t, q, BestMatch(roi, st, _res, out _)));
+                using var roi = new Cv.Mat(_gray, roiR);
+                double v = BestMatch(roi, st, res, out Cv.Point l);
+                if (IsDpad(t) && LevelDiff(_gray, roiR.X + l.X, roiR.Y + l.Y, st, 0) > DpadLevelGate) v = 0;
+                var target = t.Icon.Target;
+                if (!per.TryGetValue(target, out var cur) || v > cur.S)
+                    per[target] = (v, new Drw.Rectangle(roiR.X + l.X, roiR.Y + l.Y, st.Img.Width, st.Img.Height), t, q);
             }
-            if (_rough.Count == 0) continue;
-            _rough.Sort((x, y) => y.S.CompareTo(x.S));
-
-            // Stage 2: full resolution, 3 sizes, best 2 templates (+ the 3rd when its rough score is a near-tie with
-            // the 2nd: look-alike R / letter discs can otherwise push the right button out of the top 2).
-            _per.Clear();
-            int nFine = Math.Min(_rough.Count, _rough.Count > 2 && _rough[2].S >= _rough[1].S - 0.03 ? 3 : 2);
-            for (int i = 0; i < nFine; i++)
-            {
-                var (t, q0, _) = _rough[i];
-                for (int q = q0 - 1; q <= q0 + 1; q++)
-                {
-                    var st = FullAt(t, q);
-                    if (st == null) continue;
-                    double sq = (double)q / ScaleSteps;
-                    int ex = (int)Math.Round((box.X - t.Blob.X * sq) / ScanScale), ey = (int)Math.Round((box.Y - t.Blob.Y * sq) / ScanScale);
-                    int px = Math.Max(3, (int)Math.Round(st.Img.Width * 0.3)), py = Math.Max(3, (int)Math.Round(st.Img.Height * 0.3));
-                    var roiR = Clamp(new Cv.Rect(ex - px, ey - py, st.Img.Width + 2 * px, st.Img.Height + 2 * py), _gray);
-                    if (roiR.Width < st.Img.Width || roiR.Height < st.Img.Height) continue;
-                    using var roi = new Cv.Mat(_gray, roiR);
-                    double v = BestMatch(roi, st, _res, out Cv.Point l);
-                    if (IsDpad(t) && LevelDiff(_gray, roiR.X + l.X, roiR.Y + l.Y, st, 0) > DpadLevelGate) v = 0;
-                    var target = t.Icon.Target;
-                    if (!_per.TryGetValue(target, out var cur) || v > cur.S)
-                        _per[target] = (v, new Drw.Rectangle(roiR.X + l.X, roiR.Y + l.Y, st.Img.Width, st.Img.Height), t, q);
-                }
-            }
-            if (_per.Count == 0) continue;
-            var top = _per.OrderByDescending(kv => kv.Value.S).First();
-            double second = _per.Where(kv => kv.Key != top.Key).Select(kv => kv.Value.S).DefaultIfEmpty(0).Max();
-            double need = IsDpad(top.Value.T) ? Math.Max(thr, DpadMinScore) : IsRDisc(top.Value.T) ? Math.Max(thr, RDiscMinScore) : thr;
-            if (!(top.Value.S >= need) || top.Value.S - second < WinMargin) continue;
-            if (IsRDisc(top.Value.T))
-            {
-                // must clearly beat every letter disc (B scores 0.72-0.75 against the plain R disc)
-                double other = _per.Where(kv => !IsRDiscTarget(kv.Key)).Select(kv => kv.Value.S).DefaultIfEmpty(0).Max();
-                if (top.Value.S - other < RDiscMargin) continue;
-            }
-            // Tracking follows the icon at full resolution with the exact template size that won.
-            var trackTpl = FullAt(top.Value.T, top.Value.Q);
-            if (trackTpl == null) continue;
-            _hits.Add(new Hit(top.Value.T, top.Value.R, top.Value.S, trackTpl, top.Value.Q));
         }
+        if (per.Count == 0) return;
+        var top = per.OrderByDescending(kv => kv.Value.S).First();
+        double second = per.Where(kv => kv.Key != top.Key).Select(kv => kv.Value.S).DefaultIfEmpty(0).Max();
+        double need = IsDpad(top.Value.T) ? Math.Max(thr, DpadMinScore) : IsRDisc(top.Value.T) ? Math.Max(thr, RDiscMinScore) : thr;
+        if (!(top.Value.S >= need) || top.Value.S - second < WinMargin) return;
+        if (IsRDisc(top.Value.T))
+        {
+            // must clearly beat every letter disc (B scores 0.72-0.75 against the plain R disc)
+            double other = per.Where(kv => !IsRDiscTarget(kv.Key)).Select(kv => kv.Value.S).DefaultIfEmpty(0).Max();
+            if (top.Value.S - other < RDiscMargin) return;
+        }
+        // Tracking follows the icon at full resolution with the exact template size that won.
+        var trackTpl = FullAt(top.Value.T, top.Value.Q);
+        if (trackTpl == null) return;
+        lock (_hits) _hits.Add(new Hit(top.Value.T, top.Value.R, top.Value.S, trackTpl, top.Value.Q));
     }
 
     const double WinMargin = 0.05; // the winning button must beat the best different button by this much
@@ -1438,6 +1460,10 @@ public sealed class PromptDetector : IDisposable
 
     /// <summary>Template (and mask) at full resolution x q/ScaleSteps, cached. Null when too small.</summary>
     STpl FullAt(Tpl t, int q)
+    {
+        lock (t.FullByScale) { return FullAtLocked(t, q); }
+    }
+    STpl FullAtLocked(Tpl t, int q)
     {
         if (t.FullByScale.TryGetValue(q, out var st)) return st;
         double sc = (double)q / ScaleSteps;
@@ -1529,6 +1555,10 @@ public sealed class PromptDetector : IDisposable
 
     /// <summary>Template (and mask) resized to scan scale x q/ScaleSteps, cached. Null when too small to match reliably.</summary>
     STpl ScaledAt(Tpl t, int q)
+    {
+        lock (t.ByScale) { return ScaledAtLocked(t, q); }
+    }
+    STpl ScaledAtLocked(Tpl t, int q)
     {
         if (t.ByScale.TryGetValue(q, out var st)) return st;
         double sc = ScanScale * q / ScaleSteps;
