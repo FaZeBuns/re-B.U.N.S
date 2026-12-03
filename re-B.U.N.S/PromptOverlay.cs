@@ -184,10 +184,11 @@ static class WinInfo
         OvNative.EnumProc cb = (h, _) =>
         {
             if (!OvNative.IsWindowVisible(h)) return true;
-            if ((OvNative.GetWindowLongPtr(h, OvNative.GWL_EXSTYLE).ToInt64() & OvNative.WS_EX_TOOLWINDOW) != 0) return true;
+            if (h != RemotePlay.Handle && (OvNative.GetWindowLongPtr(h, OvNative.GWL_EXSTYLE).ToInt64() & OvNative.WS_EX_TOOLWINDOW) != 0) return true;
             Native.GetWindowThreadProcessId(h, out var pid);
-            if (pid == self || Cloaked(h)) return true;
+            if ((pid == self && h != PlayWindow.Handle) || Cloaked(h)) return true;
             string title = TitleOf(h);
+            if (title.Length == 0 && h == RemotePlay.Handle) title = "PS Remote Play";
             if (title.Length == 0) return true;
             string exe = ExeOf(pid, cache);
             if (exe.Length == 0) return true;
