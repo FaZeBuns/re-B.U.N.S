@@ -177,6 +177,7 @@ public partial class MainWindow
             _ovSaveTimer?.Start();
             _ = PlayWindow.Current?.ApplySharpenAsync();
         });
+        addCheck(c, "Edge-aware sharpening (AMD CAS, like Edge's Clarity Boost) - adds about one frame of delay", s.StreamSharpenEnhanced, v => { s.StreamSharpenEnhanced = v; s.Save(); _ = PlayWindow.Current?.ApplySharpenAsync(); });
         c.Children.Add(Hint("Crisper edges on the stream's video. It can't add detail the stream's compression removed, and too much looks harsh. Use the Xbox window to judge it live."));
 
         UpdateOverlayStatus();

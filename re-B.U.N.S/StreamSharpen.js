@@ -1,0 +1,148 @@
+/* Stream sharpening for the play.xbox video. Injected by PlayWindow.ApplySharpenAsync (__A__ = 0..1 strength, __ENH__ = true/false).
+ *
+ * Enhanced mode = AMD FidelityFX Contrast Adaptive Sharpening in WebGL2, drawn on a canvas over the <video>
+ * (the same idea as Edge's Clarity Boost). The shader and the canvas-over-video approach follow Better xCloud
+ * (https://github.com/redphx/better-xcloud, MIT License, Copyright (c) redphx), whose "Clarity Boost" CAS filter
+ * is the reference for this port. Simple mode = a 3x3 SVG convolution on the video itself (no extra frame of delay).
+ */
+(function (A, ENH) {
+  var W = window;
+  if (W.__rbSharp) { W.__rbSharp.set(A, ENH); return; }
+
+  var VS = '#version 300 es\nvoid main(){vec2 pos=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(pos*2.0-1.0,0.0,1.0);}';
+  var FS = '#version 300 es\n' +
+    'precision highp float;precision highp sampler2D;\n' +
+    'uniform sampler2D data;uniform vec2 iResolution;uniform vec2 texelSize;uniform float sharpenFactor;\n' +
+    'out vec4 fragColor;\n' +
+    'const float PEAK=0.8*-3.0+8.0;\n' +
+    'void main(){\n' +
+    ' vec2 uv=vec2(gl_FragCoord.x,iResolution.y-gl_FragCoord.y)*texelSize;\n' +
+    ' vec3 e=texture(data,uv).rgb;\n' +
+    ' vec3 b=texture(data,uv+texelSize*vec2(0,1)).rgb;vec3 d=texture(data,uv+texelSize*vec2(-1,0)).rgb;\n' +
+    ' vec3 f=texture(data,uv+texelSize*vec2(1,0)).rgb;vec3 h=texture(data,uv+texelSize*vec2(0,-1)).rgb;\n' +
+    ' vec3 a=texture(data,uv+texelSize*vec2(-1,1)).rgb;vec3 c=texture(data,uv+texelSize*vec2(1,1)).rgb;\n' +
+    ' vec3 g=texture(data,uv+texelSize*vec2(-1,-1)).rgb;vec3 i=texture(data,uv+texelSize*vec2(1,-1)).rgb;\n' +
+    ' vec3 mn=min(min(min(d,e),min(f,b)),h);vec3 mx=max(max(max(d,e),max(f,b)),h);\n' +
+    ' mn+=min(min(a,c),min(g,i));mx+=max(max(a,c),max(g,i));\n' +
+    ' vec3 rcp=1.0/max(mx,1e-4);vec3 amp=clamp(min(mn,2.0-mx)*rcp,0.0,1.0);amp=inversesqrt(amp);\n' +
+    ' vec3 w=-(1.0/(amp*PEAK));vec3 rw=1.0/(4.0*w+1.0);\n' +
+    ' vec3 outc=clamp(((b+d+f+h)*w+e)*rw,0.0,1.0);\n' +
+    ' fragColor=vec4(mix(e,outc,sharpenFactor),1.0);}';
+
+  var S = { a: A, enh: ENH, v: null, c: null, gl: null, u: {}, rid: 0, status: 'off', failed: false, timer: 0 };
+
+  // ---- simple mode: SVG convolution on the video element ----
+  function simple(on) {
+    var st = document.getElementById('rb-sharp-style'), sv = document.getElementById('rb-sharp-svg');
+    if (!on) { if (st) st.remove(); if (sv) sv.remove(); return; }
+    var k = S.a * 0.6, m = '0 ' + (-k) + ' 0 ' + (-k) + ' ' + (1 + 4 * k) + ' ' + (-k) + ' 0 ' + (-k) + ' 0';
+    if (!sv) {
+      sv = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      sv.id = 'rb-sharp-svg'; sv.setAttribute('width', '0'); sv.setAttribute('height', '0'); sv.style.position = 'absolute';
+      (document.body || document.documentElement).appendChild(sv);
+    }
+    sv.innerHTML = '<filter id="rb-sharp" color-interpolation-filters="sRGB"><feConvolveMatrix order="3" kernelMatrix="' + m + '" preserveAlpha="true"/></filter>';
+    if (!st) { st = document.createElement('style'); st.id = 'rb-sharp-style'; document.head.appendChild(st); }
+    st.textContent = 'video{filter:url(#rb-sharp) !important}';
+  }
+
+  // ---- enhanced mode: CAS on a canvas over the video ----
+  function pickVideo() {
+    var best = null, area = 0, vs = document.querySelectorAll('video');
+    for (var i = 0; i < vs.length; i++) {
+      var v = vs[i], r = v.getBoundingClientRect(), ar = r.width * r.height;
+      if (v.videoWidth > 0 && ar > area) { best = v; area = ar; }
+    }
+    return best;
+  }
+
+  function compile(gl, type, src) {
+    var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  }
+
+  function place() {
+    var v = S.v, c = S.c; if (!v || !c) return;
+    var r = v.getBoundingClientRect();
+    c.style.left = r.left + 'px'; c.style.top = r.top + 'px'; c.style.width = r.width + 'px'; c.style.height = r.height + 'px';
+    if (c.width !== v.videoWidth || c.height !== v.videoHeight) {
+      c.width = v.videoWidth; c.height = v.videoHeight;
+      S.gl.viewport(0, 0, c.width, c.height);
+      S.gl.uniform2f(S.u.iResolution, c.width, c.height);
+      S.gl.uniform2f(S.u.texelSize, 1 / c.width, 1 / c.height);
+    }
+  }
+
+  function draw() {
+    var v = S.v; if (!v || !S.gl) return;
+    try {
+      place();
+      var gl = S.gl;
+      gl.uniform1f(S.u.sharpenFactor, Math.min(2, S.a * 2) / 2);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, v);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    } catch (e) { fail('draw: ' + e.message); return; }
+    S.rid = v.requestVideoFrameCallback(draw);
+  }
+
+  function enable(v) {
+    try {
+      var c = document.createElement('canvas');
+      c.id = 'rb-cas'; c.width = v.videoWidth; c.height = v.videoHeight;
+      c.style.cssText = 'position:fixed;pointer-events:none;object-fit:' + (getComputedStyle(v).objectFit || 'contain') + ';';
+      var gl = c.getContext('webgl2', { antialias: false, alpha: false, depth: false, desynchronized: true, preserveDrawingBuffer: false, stencil: false, powerPreference: 'high-performance' });
+      if (!gl) throw new Error('no WebGL2');
+      var p = gl.createProgram();
+      gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, VS)); gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, FS));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      gl.useProgram(p);
+      S.u = { iResolution: gl.getUniformLocation(p, 'iResolution'), texelSize: gl.getUniformLocation(p, 'texelSize'), sharpenFactor: gl.getUniformLocation(p, 'sharpenFactor') };
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.uniform1i(gl.getUniformLocation(p, 'data'), 0);
+      v.insertAdjacentElement('afterend', c);
+      S.v = v; S.c = c; S.gl = gl;
+      gl.viewport(0, 0, c.width, c.height);
+      gl.uniform2f(S.u.iResolution, c.width, c.height); gl.uniform2f(S.u.texelSize, 1 / c.width, 1 / c.height);
+      S.status = 'CAS on ' + v.videoWidth + 'x' + v.videoHeight;
+      S.rid = v.requestVideoFrameCallback(draw);
+    } catch (e) { fail('setup: ' + e.message); }
+  }
+
+  function disable() {
+    try { if (S.v && S.rid) S.v.cancelVideoFrameCallback(S.rid); } catch (e) { }
+    if (S.c) { try { S.gl && S.gl.getExtension('WEBGL_lose_context') && S.gl.getExtension('WEBGL_lose_context').loseContext(); } catch (e) { } S.c.remove(); }
+    S.v = null; S.c = null; S.gl = null; S.rid = 0;
+  }
+
+  function fail(msg) {
+    disable(); S.failed = true; S.status = 'CAS failed (' + msg + '); using the simple filter';
+    simple(S.a > 0);
+  }
+
+  function check() {
+    var wantCas = S.enh && S.a > 0 && !S.failed;
+    if (!wantCas) { if (S.v) disable(); return; }
+    if (S.v && !S.v.isConnected) disable();
+    var pv = pickVideo();
+    if (pv && pv !== S.v) { disable(); enable(pv); }
+  }
+
+  function apply() {
+    var wantCas = S.enh && S.a > 0 && !S.failed;
+    simple(S.a > 0 && !wantCas);
+    if (!wantCas && S.v) disable();
+    S.status = S.a <= 0 ? 'off' : wantCas ? (S.v ? S.status : 'waiting for the video') : (S.failed ? S.status : 'simple filter');
+    check();
+  }
+
+  S.set = function (a, enh) { S.a = a; S.enh = enh; if (enh) S.failed = false; apply(); };
+  W.__rbSharp = S;
+  S.timer = setInterval(check, 1000);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', apply); else apply();
+  Object.defineProperty(S, 'report', { get: function () { return S.status; } });
+})(__A__, __ENH__);

@@ -133,19 +133,20 @@ public sealed class PlayWindow : Window
         {
             if (_web?.CoreWebView2 == null) return;
             double a = Math.Clamp(AppSettings.Instance.StreamSharpen, 0, 100) / 100.0;
-            double k = a * 0.6; // centre 1+4k, four neighbours -k: brightness stays the same
-            string m = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"0 {-k:0.###} 0 {-k:0.###} {1 + 4 * k:0.###} {-k:0.###} 0 {-k:0.###} 0");
-            string js = "(function(){var on=" + (a > 0 ? "true" : "false") + ";function go(){" +
-                "var st=document.getElementById('rb-sharp-style'),sv=document.getElementById('rb-sharp-svg');" +
-                "if(!on){if(st)st.remove();if(sv)sv.remove();return;}" +
-                "if(!sv){sv=document.createElementNS('http://www.w3.org/2000/svg','svg');sv.id='rb-sharp-svg';sv.setAttribute('width','0');sv.setAttribute('height','0');sv.style.position='absolute';(document.body||document.documentElement).appendChild(sv);}" +
-                "sv.innerHTML='<filter id=\"rb-sharp\" color-interpolation-filters=\"sRGB\"><feConvolveMatrix order=\"3\" kernelMatrix=\"" + m + "\" preserveAlpha=\"true\"/></filter>';" +
-                "if(!st){st=document.createElement('style');st.id='rb-sharp-style';document.head.appendChild(st);}" +
-                "st.textContent='video{filter:url(#rb-sharp) !important}';}" +
-                "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',go);else go();})();";
+            string tpl;
+            using (var st = typeof(PlayWindow).Assembly.GetManifestResourceStream("StreamSharpen.js"))
+            using (var rd = new StreamReader(st!)) tpl = rd.ReadToEnd();
+            string js = tpl.Replace("__A__", a.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture))
+                           .Replace("__ENH__", AppSettings.Instance.StreamSharpenEnhanced ? "true" : "false");
             if (_sharpScriptId != null) _web.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(_sharpScriptId);
             _sharpScriptId = await _web.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(js);
             await _web.CoreWebView2.ExecuteScriptAsync(js);
+            if (a > 0)
+            {
+                await System.Threading.Tasks.Task.Delay(4000); // the video may not have started yet
+                string res = await _web.CoreWebView2.ExecuteScriptAsync("window.__rbSharp?window.__rbSharp.status:'script not active'");
+                PromptLog.Write("Stream sharpening: " + res.Trim('"'));
+            }
         }
         catch (Exception ex) { PromptLog.Write("Could not apply the stream sharpening", ex); }
     }
