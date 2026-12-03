@@ -799,8 +799,24 @@ public sealed class PromptDetector : IDisposable
         }
     }
 
-    /// <summary>BGRA copy of <paramref name="area"/> (target-relative) of the frame CaptureFrame just read.</summary>
+    /// <summary>BGRA copy of <paramref name="area"/> (target-relative) of the frame CaptureFrame just read.
+    /// The play.xbox stream draws a thin stats strip across the top of the picture. The vehicle detector and the sample
+    /// recorder never saw it before the built-in window, so its rows are painted over with the first clean row (same geometry).</summary>
     bool ReadColor(Drw.Rectangle area, Cv.Mat bgraOut)
+    {
+        if (!ReadColorRaw(area, bgraOut)) return false;
+        if (_targetDesc == "play.xbox window" && area.Y == 0 && bgraOut.Rows >= 100)
+        {
+            int n = (int)Math.Round(bgraOut.Rows * StatsStripFrac);
+            using var clean = bgraOut.RowRange(n, n + 1);
+            for (int i = 0; i < n; i++) { using var row = bgraOut.RowRange(i, i + 1); clean.CopyTo(row); }
+        }
+        return true;
+    }
+
+    const double StatsStripFrac = 0.06;
+
+    bool ReadColorRaw(Drw.Rectangle area, Cv.Mat bgraOut)
     {
         var wc = Volatile.Read(ref _wcap);
         if (wc != null && !wc.Closed && wc.FrameId > 0) return wc.GrabBgra(area, bgraOut);
