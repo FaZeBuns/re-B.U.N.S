@@ -12,29 +12,44 @@ namespace ReBuns;
 /// </summary>
 public static class KeyIcons
 {
-    static readonly Brush CapTop = Frozen(new LinearGradientBrush(Color.FromRgb(0xFB, 0xF8, 0xFD), Color.FromRgb(0xDD, 0xD3, 0xE6), 90));
-    static readonly Brush CapSide = Frozen(new SolidColorBrush(Color.FromRgb(0x8E, 0x7C, 0x9C)));
-    static readonly Brush CapEdge = Frozen(new SolidColorBrush(Color.FromRgb(0x24, 0x12, 0x2E)));
-    static readonly Brush Ink = Frozen(new SolidColorBrush(Color.FromRgb(0x24, 0x12, 0x2E)));
-    static readonly Brush Accent = Frozen(new SolidColorBrush(Color.FromRgb(0xF6, 0x87, 0xB3)));
-    static readonly Brush MouseBody = Frozen(new LinearGradientBrush(Color.FromRgb(0xFB, 0xF8, 0xFD), Color.FromRgb(0xD6, 0xCC, 0xE0), 90));
+    static readonly Brush LightCapTop = Frozen(new LinearGradientBrush(Color.FromRgb(0xFB, 0xF8, 0xFD), Color.FromRgb(0xDD, 0xD3, 0xE6), 90));
+    static readonly Brush LightCapSide = Frozen(new SolidColorBrush(Color.FromRgb(0x8E, 0x7C, 0x9C)));
+    static readonly Brush LightCapEdge = Frozen(new SolidColorBrush(Color.FromRgb(0x24, 0x12, 0x2E)));
+    static readonly Brush LightInk = Frozen(new SolidColorBrush(Color.FromRgb(0x24, 0x12, 0x2E)));
+    static readonly Brush LightAccent = Frozen(new SolidColorBrush(Color.FromRgb(0xF6, 0x87, 0xB3)));
+    static readonly Brush LightMouseBody = Frozen(new LinearGradientBrush(Color.FromRgb(0xFB, 0xF8, 0xFD), Color.FromRgb(0xD6, 0xCC, 0xE0), 90));
     static readonly Brush Amber = Frozen(new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x57)));
     static readonly Brush Shadow = Frozen(new SolidColorBrush(Color.FromArgb(0x70, 0x00, 0x00, 0x00)));
     static FontFamily Font { get { try { return new FontFamily(AppSettings.Instance.LabelFont); } catch { return new FontFamily("Segoe UI"); } } }
 
-    /// <summary>Keycap colours for the chosen label theme: face, key text, side, edge.</summary>
-    static (Brush Face, Brush Ink, Brush Side, Brush Edge) Theme()
+    sealed record Pal(Brush Face, Brush Ink, Brush Side, Brush Edge, Brush Accent, Brush Mouse);
+    static readonly Dictionary<string, Pal> Pals = new();
+    static Pal _pal;
+    /// <summary>Colours for the chosen label theme (keycaps, mouse icons, arrows). Re-read at the start of every Build.</summary>
+    static Pal Theme()
     {
-        static Brush G(string a, string b) => Frozen(new LinearGradientBrush((Color)ColorConverter.ConvertFromString(a), (Color)ColorConverter.ConvertFromString(b), 90));
-        static Brush S(string c) => Frozen(new SolidColorBrush((Color)ColorConverter.ConvertFromString(c)));
-        return AppSettings.Instance.LabelTheme switch
+        string name = AppSettings.Instance.LabelTheme ?? "Light";
+        if (Pals.TryGetValue(name, out var cached)) return cached;
+        static Color C(string c) => (Color)ColorConverter.ConvertFromString(c);
+        static Brush G(string a, string b) => Frozen(new LinearGradientBrush(C(a), C(b), 90));
+        static Brush S(string c) => Frozen(new SolidColorBrush(C(c)));
+        Pal p = name switch
         {
-            "Dark" => (G("#3A3A46", "#25252E"), S("#F2EEF6"), S("#14141A"), S("#0A0A10")),
-            "Pink" => (G("#FFD5E6", "#F687B3"), S("#3A0F24"), S("#A8456F"), S("#3A0F24")),
-            "Amber" => (G("#FFE7A3", "#FFC857"), S("#2E1E00"), S("#A8782A"), S("#2E1E00")),
-            _ => (CapTop, Ink, CapSide, CapEdge)
+            "Dark" => new(G("#3A3A46", "#25252E"), S("#F2EEF6"), S("#14141A"), S("#0A0A10"), S("#F687B3"), G("#4A4A58", "#2C2C36")),
+            "Pink" => new(G("#FFD5E6", "#F687B3"), S("#3A0F24"), S("#A8456F"), S("#3A0F24"), S("#B0124F"), G("#FFD5E6", "#F687B3")),
+            "Amber" => new(G("#FFE7A3", "#FFC857"), S("#2E1E00"), S("#A8782A"), S("#2E1E00"), S("#C85A00"), G("#FFE7A3", "#FFC857")),
+            _ => new(LightCapTop, LightInk, LightCapSide, LightCapEdge, LightAccent, LightMouseBody)
         };
+        Pals[name] = p;
+        return p;
     }
+    static Brush CapTop => (_pal ??= Theme()).Face;
+    static Brush CapSide => (_pal ??= Theme()).Side;
+    static Brush CapEdge => (_pal ??= Theme()).Edge;
+    static Brush Ink => (_pal ??= Theme()).Ink;
+    static Brush Accent => (_pal ??= Theme()).Accent;
+    static Brush MouseBody => (_pal ??= Theme()).Mouse;
+
     static Brush Frozen(Brush b) { b.Freeze(); return b; }
 
     static bool IsMouse(string input) => input is "Mouse1" or "Mouse2" or "Mouse3" or "Mouse4" or "Mouse5" or "WheelUp" or "WheelDown";
@@ -65,6 +80,7 @@ public static class KeyIcons
     /// </summary>
     public static FrameworkElement Build(IReadOnlyList<string> inputs, double h, bool unmapped, double pixelsPerDip, bool combo = false)
     {
+        _pal = Theme();
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         double width = 0;
         if (unmapped || inputs.Count == 0)
@@ -110,7 +126,7 @@ public static class KeyIcons
     static FrameworkElement Keycap(string text, double h, double ppd, Brush faceOverride)
     {
         double font = text.Length <= 2 ? h * 0.5 : h * 0.36;
-        var (face, ink, sideBr, edge) = Theme();
+        var (face, ink, sideBr, edge, _, _) = Theme();
         var fam = Font;
         var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
             new Typeface(fam, FontStyles.Normal, FontWeights.Bold, FontStretches.Normal), font, ink, ppd);
