@@ -156,7 +156,7 @@ public partial class MainWindow
         });
 
         c = card("XBOX STREAM PICTURE");
-        addSlider(c, "Sharpening for the play.xbox window (0 = off; 0.3-0.5 is a good start)", 0, 1, Math.Clamp(s.StreamSharpen, 0, 1), v =>
+        addSlider(c, "Sharpening for the play.xbox window (0 = off; 30-50 is a good start)", 0, 100, Math.Clamp(s.StreamSharpen, 0, 100), v =>
         {
             s.StreamSharpen = v;
             _ovSaveTimer?.Stop();

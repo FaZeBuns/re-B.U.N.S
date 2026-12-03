@@ -132,7 +132,7 @@ public sealed class PlayWindow : Window
         try
         {
             if (_web?.CoreWebView2 == null) return;
-            double a = Math.Clamp(AppSettings.Instance.StreamSharpen, 0, 1);
+            double a = Math.Clamp(AppSettings.Instance.StreamSharpen, 0, 100) / 100.0;
             double k = a * 0.6; // centre 1+4k, four neighbours -k: brightness stays the same
             string m = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"0 {-k:0.###} 0 {-k:0.###} {1 + 4 * k:0.###} {-k:0.###} 0 {-k:0.###} 0");
             string js = "(function(){var on=" + (a > 0 ? "true" : "false") + ";function go(){" +

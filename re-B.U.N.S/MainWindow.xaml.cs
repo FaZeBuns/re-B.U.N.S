@@ -2058,6 +2058,7 @@ public partial class MainWindow : Window
             head.Children.Add(lbl);
 
             var s = new Slider { Minimum = min, Maximum = max, Value = v, Width = 440, HorizontalAlignment = HorizontalAlignment.Left };
+            if (max - min >= 50) { s.TickFrequency = 1; s.IsSnapToTickEnabled = true; } // whole numbers for wide ranges
             s.ValueChanged += (_, e) =>
             {
                 set(Math.Round(e.NewValue, 2));
