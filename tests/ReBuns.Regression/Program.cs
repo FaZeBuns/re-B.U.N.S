@@ -103,16 +103,4 @@ Check("Selected-key filtering understands aliases", () =>
 });
 Check("Engine-ignored bindings do not create false conflicts", () =>
     Require(Issues(Bind("Q", PadTarget.None), Bind("Q", PadTarget.RStickRotate), Bind("Q", PadTarget.A)).Count == 0));
-Check("Fast camera pans extend the search ahead of the icon", () =>
-{
-    var icon = new System.Drawing.Rectangle(200, 100, 24, 24);
-    var search = PromptDetector.FollowRegion(icon, 2, 0, 0, false);
-    Require(search.Contains(icon) && search.Contains(new System.Drawing.Rectangle(240, 100, 24, 24)));
-});
-Check("Old motion is discarded and lost prompts search both directions", () =>
-{
-    var icon = new System.Drawing.Rectangle(200, 100, 24, 24);
-    Require(PromptDetector.FollowRegion(icon, 2, 0, 90, false) == System.Drawing.Rectangle.Inflate(icon, 24, 24));
-    Require(PromptDetector.FollowRegion(icon, 2, 0, 25, true) == System.Drawing.Rectangle.Inflate(icon, 48, 48));
-});
 Console.WriteLine($"{passed} regression checks passed.");

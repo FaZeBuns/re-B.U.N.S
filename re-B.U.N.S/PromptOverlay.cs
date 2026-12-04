@@ -387,12 +387,9 @@ public sealed class PromptDetector : IDisposable
         public PadTarget Target;
         public Drw.Rectangle Rect;      // whole-pixel box (size + search window)
         public double Cx, Cy;           // sub-pixel icon centre
-        public double Vx, Vy;           // pixels per millisecond, for the next search window
         public long Last;               // TickCount64 when last confirmed (hold timer)
         public long Stamp;              // Stopwatch ticks of the capture that produced Cx/Cy
-        public long IdentityStamp;      // capture time of the last confident scan for this button
         public long Followed;           // TickCount64 of the last successful follow step
-        public long FollowStamp;        // capture timestamp of the last follow attempt, including misses
         public long FailSince;          // TickCount64 the follower started missing it (0 = found last time / confirmed by a scan)
         public Tpl Tpl;
         public STpl S;                  // template at the size currently matched
@@ -560,18 +557,13 @@ public sealed class PromptDetector : IDisposable
                     Track existing = null; bool realNear = false;
                     foreach (var t in _tracks)
                     {
-                        if (!t.TextOnly && Overlaps(t.Rect, rect)) { realNear = true; break; }
                         if (t.Target != dom.Value) continue;
                         double dx = t.Rect.X + t.Rect.Width / 2.0 - cx, dy = t.Rect.Y + t.Rect.Height / 2.0 - cy;
                         if (dx * dx + dy * dy > 9.0 * ih * ih) continue;
                         if (t.TextOnly) existing = t; else realNear = true;
                     }
                     if (realNear) continue;
-                    if (existing != null)
-                    {
-                        if (stamp > existing.Stamp) { Place(existing, rect, stamp); existing.Last = now; }
-                        continue;
-                    }
+                    if (existing != null) { Place(existing, rect, stamp); existing.Last = now; continue; }
                     var tr = new Track { Target = dom.Value, Last = now, TextOnly = true, Text = line.Text };
                     Place(tr, rect, stamp);
                     _tracks.Add(tr);
@@ -610,7 +602,6 @@ public sealed class PromptDetector : IDisposable
     static void Place(Track tr, Drw.Rectangle r, long stamp)
     {
         tr.Rect = r; tr.Cx = r.X + r.Width / 2.0; tr.Cy = r.Y + r.Height / 2.0; tr.Stamp = stamp;
-        tr.Vx = tr.Vy = 0;
     }
 
     readonly object _sync = new(); // guards _tracks, templates/buffers disposal, _target and publishing (scan + follow threads)
@@ -850,7 +841,7 @@ public sealed class PromptDetector : IDisposable
                 _nextResolve = now + 1000;
             }
             if (_target.Width < 64 || _target.Height < 64) return;
-            if (CaptureFrame(_target, out _)) CheckHud();
+            if (CaptureFrame(_target)) CheckHud();
         }
         catch (Exception ex) { PromptLog.Write("HUD-only capture failed", ex); }
     }
@@ -959,15 +950,14 @@ public sealed class PromptDetector : IDisposable
         bw >= 0.5 * tpl.Width && bw <= 1.6 * tpl.Width && bh >= 0.5 * tpl.Height && bh <= 1.6 * tpl.Height;
 
     /// <summary>Full game frame of target <paramref name="r"/> into _gray (window capture when running, else GDI). False = no frame.</summary>
-    bool CaptureFrame(Drw.Rectangle r, out long stamp)
+    bool CaptureFrame(Drw.Rectangle r)
     {
-        stamp = Stopwatch.GetTimestamp();
         int w = r.Width, h = r.Height;
         var wc = Volatile.Read(ref _wcap);
         if (wc != null && !wc.Closed && wc.FrameId > 0)
         {
             // The target window's own content (other windows and our overlay on top are not in it)
-            if (!wc.Grab(new Drw.Rectangle(0, 0, w, h), _gray, -1, 0, out _, out stamp)) return false;
+            if (!wc.Grab(new Drw.Rectangle(0, 0, w, h), _gray, -1, 0, out _, out _)) return false;
             return _gray.Width == w && _gray.Height == h; // window being resized: the next scan catches up
         }
         if (_bmp == null || _bmp.Width != w || _bmp.Height != h)
@@ -1071,7 +1061,7 @@ public sealed class PromptDetector : IDisposable
         int w = r.Width, h = r.Height;
         long c0 = Stopwatch.GetTimestamp();
         if (_tplHeight != h) lock (_sync) BuildScaledTemplates(h);
-        if (!CaptureFrame(r, out long stamp)) return;
+        if (!CaptureFrame(r)) return;
         Cv.Cv2.Resize(_gray, _small, new Cv.Size(), ScanScale, ScanScale, Cv.InterpolationFlags.Area);
         long c1 = Stopwatch.GetTimestamp();
 
@@ -1090,10 +1080,10 @@ public sealed class PromptDetector : IDisposable
 
         lock (_sync)
         {
-            MergeHits(Environment.TickCount64, thr, stamp);
+            MergeHits(now, thr, c0);
             PublishIfChanged(r);
         }
-        if (set.OverlayReadText) { try { QueueOcr(now); if (set.OverlayDetectByText) QueueTextScan(now, stamp); } catch (Exception ex) { PromptLog.Write("Prompt text queue failed", ex); } }
+        if (set.OverlayReadText) { try { QueueOcr(now); if (set.OverlayDetectByText) QueueTextScan(now, c0); } catch (Exception ex) { PromptLog.Write("Prompt text queue failed", ex); } }
         // The vehicle / sample check (a neural-network pass, 30-100 ms now and then) runs AFTER the labels are published,
         // so it never delays them.
         long h0 = Stopwatch.GetTimestamp();
@@ -1133,14 +1123,6 @@ public sealed class PromptDetector : IDisposable
     {
         _claimed.Clear();
         var pending = new List<Hit>();
-        // The follower only checks the current button's template. Its newer position cannot veto
-        // a confident identification at the same spot from a newer full scan.
-        foreach (var hit in _kept)
-        {
-            if (hit.Score < thr) continue;
-            _tracks.RemoveAll(t => t.Target != hit.Tpl.Icon.Target &&
-                (t.TextOnly || t.IdentityStamp < stamp) && Overlaps(t.Rect, hit.Rect));
-        }
         foreach (var hit in _kept) // _kept is sorted best score first
         {
             Track best = null; int bestD = int.MaxValue;
@@ -1152,17 +1134,13 @@ public sealed class PromptDetector : IDisposable
                 if (d <= lim * lim * 2 && d < bestD) { best = c; bestD = d; }
             }
             if (best == null) { pending.Add(hit); continue; }
-            _claimed.Add(best);
-            if (hit.Score >= thr) best.IdentityStamp = Math.Max(best.IdentityStamp, stamp);
-            if (stamp <= best.Stamp) continue;
-            best.Last = now; best.FailSince = 0;
+            _claimed.Add(best); best.Last = now; best.FailSince = 0;
             // The follower measures sub-pixel at ~60/s; a full-scan hit (whole pixels, older frame) only takes over
             // when following has stalled.
             if (now - best.Followed > 120) { Place(best, hit.Rect, stamp); SetSizes(best, hit); }
         }
         foreach (var hit in pending)
         {
-            if (hit.Score < thr) continue; // weak hits can keep a nearby label alive, not move or create one
             Track best = null; int bestD = int.MaxValue;
             int jump = Math.Max(hit.Rect.Width, hit.Rect.Height) * JumpFactor;
             foreach (var c in _tracks)
@@ -1171,18 +1149,16 @@ public sealed class PromptDetector : IDisposable
                 int d = Dist2(c.Rect, hit.Rect);
                 if (d <= jump * jump && d < bestD) { best = c; bestD = d; }
             }
-            if (best != null)
-            {
-                _claimed.Add(best);
-                if (stamp <= best.Stamp) continue;
-                Place(best, hit.Rect, stamp); SetSizes(best, hit); best.IdentityStamp = stamp; best.Last = now; best.FailSince = 0;
-                continue;
-            }
-            if (_tracks.Any(t => t.Stamp > stamp && Overlaps(t.Rect, hit.Rect))) continue;
-            var tr = new Track { Target = hit.Tpl.Icon.Target, Last = now, IdentityStamp = stamp };
+            if (best != null) { _claimed.Add(best); Place(best, hit.Rect, stamp); SetSizes(best, hit); best.Last = now; best.FailSince = 0; continue; }
+            if (hit.Score < thr) continue; // weak hit: may keep an existing label alive, never start one
+            var tr = new Track { Target = hit.Tpl.Icon.Target, Last = now };
             Place(tr, hit.Rect, stamp); SetSizes(tr, hit);
             _tracks.Add(tr); _claimed.Add(tr);
         }
+        // One label per spot: a different button's label still sitting where this scan found a button is stale
+        // (e.g. a frame misread as one button, then followed) - the newest scan verdict wins.
+        foreach (var hit in _kept)
+            _tracks.RemoveAll(t => t.Target != hit.Tpl.Icon.Target && !_claimed.Contains(t) && Overlaps(t.Rect, hit.Rect));
         Prune(now);
     }
 
@@ -1260,13 +1236,14 @@ public sealed class PromptDetector : IDisposable
             r = _target;
             thrKeep = Math.Max(0.3, Math.Clamp(AppSettings.Instance.OverlayMatchScore, 0.3, 0.99) - KeepMargin);
             var bounds = new Drw.Rectangle(0, 0, r.Width, r.Height);
-            long stamp = Stopwatch.GetTimestamp();
+            // Search window per label: its box grown by one icon size on every side.
             _trkRois.Clear();
             foreach (var tr in _tracks)
             {
                 if (_trkRois.Count >= MaxTracked) break;
                 if (tr.S == null || !tr.S.Alive) continue;
-                var roi = Drw.Rectangle.Intersect(FollowRegion(tr.Rect, tr.Vx, tr.Vy, FrameMs(stamp, tr.Stamp), tr.FailSince != 0), bounds);
+                int pad = Math.Max(tr.Rect.Width, tr.Rect.Height);
+                var roi = Drw.Rectangle.Intersect(Drw.Rectangle.Inflate(tr.Rect, pad, pad), bounds);
                 if (roi.Width < 8 || roi.Height < 8) continue;
                 _trkRois.Add((tr, roi));
                 union = union.IsEmpty ? roi : Drw.Rectangle.Union(union, roi);
@@ -1405,9 +1382,6 @@ public sealed class PromptDetector : IDisposable
     /// </summary>
     void FollowIcon(Track tr, Drw.Rectangle roi, Cv.Mat grayRoi, double thrKeep, long now, long stamp)
     {
-        // A scan can finish while the follower is grabbing its frame. Keep the newest measurement.
-        if (stamp <= Math.Max(tr.Stamp, tr.FollowStamp)) return;
-        tr.FollowStamp = stamp;
         double bestScore = -1; STpl bestSt = null; double bx = 0, by = 0;
         var sizes = tr.Sizes ?? new[] { tr.S };
         foreach (var st in sizes)
@@ -1431,36 +1405,13 @@ public sealed class PromptDetector : IDisposable
             by = roi.Y + (loc.Y + sy + st.Img.Height / 2.0) / k;
         }
         if (tr.Tpl != null && IsRDisc(tr.Tpl)) thrKeep = Math.Max(thrKeep, RDiscKeep);
-        if (tr.Target is PadTarget.A or PadTarget.B or PadTarget.X or PadTarget.Y)
-            thrKeep = Math.Min(0.99, thrKeep + KeepMargin); // similar face buttons need a stronger match to keep their label
         if (bestSt == null || bestScore < thrKeep) { if (tr.FailSince == 0) { tr.FailSince = now; KickScan(); } return; } // not found: see Prune
         double kk = bestSt.FullRes ? 1.0 : ScanScale;
         int w = (int)Math.Round(bestSt.Img.Width / kk), h = (int)Math.Round(bestSt.Img.Height / kk);
         tr.S = bestSt;
-        double dt = FrameMs(stamp, tr.Stamp);
-        if (tr.FailSince != 0 || dt > 80) tr.Vx = tr.Vy = 0;
-        else
-        {
-            tr.Vx = (bx - tr.Cx) / Math.Max(1, dt);
-            tr.Vy = (by - tr.Cy) / Math.Max(1, dt);
-        }
         tr.Cx = bx; tr.Cy = by; tr.Stamp = stamp;
         tr.Rect = new Drw.Rectangle((int)Math.Round(bx - w / 2.0), (int)Math.Round(by - h / 2.0), w, h);
         tr.Last = now; tr.Followed = now; tr.FailSince = 0;
-    }
-
-    static double FrameMs(long newer, long older) => (newer - older) * 1000.0 / Stopwatch.Frequency;
-
-    internal static Drw.Rectangle FollowRegion(Drw.Rectangle rect, double vx, double vy, double ageMs, bool lost)
-    {
-        int size = Math.Max(rect.Width, rect.Height);
-        if (lost) return Drw.Rectangle.Inflate(rect, size * 2, size * 2);
-        double lead = ageMs <= 80 ? Math.Clamp(ageMs + TrackIntervalMs, 0, 40) : 0;
-        int dx = (int)Math.Round(Math.Clamp(vx * lead, -size, size));
-        int dy = (int)Math.Round(Math.Clamp(vy * lead, -size, size));
-        var search = Drw.Rectangle.Inflate(rect, size, size);
-        search.Offset(dx, dy);
-        return search;
     }
 
     /// <summary>
@@ -1635,14 +1586,13 @@ public sealed class PromptDetector : IDisposable
         if (rough.Count == 0) return;
         rough.Sort((x, y) => y.S.CompareTo(x.S));
 
-        // Stage 2: refine the top templates, always including the best rival button if one exists.
+        // Stage 2: full resolution, 3 sizes, best 2 templates (+ the 3rd when its rough score is a near-tie with
+        // the 2nd: look-alike R / letter discs can otherwise push the right button out of the top 2).
         per.Clear();
         int nFine = Math.Min(rough.Count, rough.Count > 2 && rough[2].S >= rough[1].S - 0.03 ? 3 : 2);
-        var leader = rough[0].T.Icon.Target;
-        int rival = rough.FindIndex(c => c.T.Icon.Target != leader);
-        for (int i = 0; i < nFine + (rival >= nFine ? 1 : 0); i++)
+        for (int i = 0; i < nFine; i++)
         {
-            var (t, q0, _) = rough[i < nFine ? i : rival];
+            var (t, q0, _) = rough[i];
             for (int q = q0 - 1; q <= q0 + 1; q++)
             {
                 var st = FullAt(t, q);
@@ -1661,11 +1611,7 @@ public sealed class PromptDetector : IDisposable
             }
         }
         if (per.Count == 0) return;
-        // The extra candidate guards against ambiguity. Only templates on the original shortlist
-        // can start a label; the extra rival can veto a result but cannot win it on its own.
-        var top = per.Where(kv => rival < nFine || kv.Key != rough[rival].T.Icon.Target)
-            .OrderByDescending(kv => kv.Value.S).FirstOrDefault();
-        if (top.Value.T == null) return;
+        var top = per.OrderByDescending(kv => kv.Value.S).First();
         double second = per.Where(kv => kv.Key != top.Key).Select(kv => kv.Value.S).DefaultIfEmpty(0).Max();
         double need = IsDpad(top.Value.T) ? Math.Max(thr, DpadMinScore) : IsRDisc(top.Value.T) ? Math.Max(thr, RDiscMinScore) : thr;
         if (!(top.Value.S >= need) || top.Value.S - second < WinMargin) return;
@@ -1887,7 +1833,7 @@ public sealed class PromptDetector : IDisposable
                 if (inter.IsEmpty) continue;
                 double ia = (double)inter.Width * inter.Height;
                 double iou = ia / ((double)k.Rect.Width * k.Rect.Height + (double)h.Rect.Width * h.Rect.Height - ia);
-                if (ReferenceEquals(k.Tpl, h.Tpl) || iou > 0.3 || Overlaps(k.Rect, h.Rect)) { drop = true; break; }
+                if (ReferenceEquals(k.Tpl, h.Tpl) || iou > 0.3) { drop = true; break; }
             }
             if (!drop) _kept.Add(h);
         }
