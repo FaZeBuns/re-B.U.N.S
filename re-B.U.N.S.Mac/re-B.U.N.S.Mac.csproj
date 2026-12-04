@@ -4,22 +4,33 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <NoWarn>$(NoWarn);CS9057</NoWarn>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>re-B.U.N.S</AssemblyName>
     <RootNamespace>ReBuns</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>1.6.7.1</Version>
-    <AssemblyVersion>1.6.7.1</AssemblyVersion>
-    <FileVersion>1.6.7.1</FileVersion>
+    <Version>1.7.2.0</Version>
+    <AssemblyVersion>1.7.2.0</AssemblyVersion>
+    <FileVersion>1.7.2.0</FileVersion>
     <Product>re-B.U.N.S (macOS)</Product>
     <Company>FaZeBuns</Company>
   </PropertyGroup>
 
   <ItemGroup>
     <Compile Include="..\re-B.U.N.S\Model.cs" Link="Model.cs" />
+    <Compile Include="..\re-B.U.N.S\MouseVelocity.cs" Link="MouseVelocity.cs" />
+    <Compile Include="..\re-B.U.N.S\MenuSwitch.cs" Link="MenuSwitch.cs" />
     <EmbeddedResource Include="Logo.png" LogicalName="Logo.png" />
     <EmbeddedResource Include="intro.mp3" LogicalName="intro.mp3" />
     <EmbeddedResource Include="..\assets\emulator.html" LogicalName="emulator.html" />
+    <EmbeddedResource Include="..\re-B.U.N.S\Hud\vehicle.onnx" LogicalName="vehicle.onnx" />
+    <EmbeddedResource Include="..\re-B.U.N.S\PromptIcons\*.png" LogicalName="PromptIcons/%(Filename)%(Extension)" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.20.1" />
+    <PackageReference Include="OpenCvSharp4" Version="4.14.0.20261127" />
+    <PackageReference Include="OpenCvSharp4.runtime.osx.arm64" Version="4.14.0.20261127" />
+    <PackageReference Include="OpenCvSharp4.runtime.osx.x64" Version="4.14.0.20261127" />
+    <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.14.0.20261127" /><!-- local self-test on Windows only -->
     <PackageReference Include="Avalonia" Version="11.1.3" />
     <PackageReference Include="Avalonia.Desktop" Version="11.1.3" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.1.3" />

@@ -100,6 +100,10 @@ public static class MacNative
         0x3B or 0x3E => 0xA2 /* Control -> LControlKey */,
         0x7B => 0x25 /* Left */, 0x7C => 0x27 /* Right */, 0x7D => 0x28 /* Down */, 0x7E => 0x26 /* Up */,
         0x75 => 0x2E /* Forward Delete */,
+        0x32 => 0xC0 /* ` Backtick (Oemtilde) */,
+        // Function keys (F1-F12 -> VK 0x70-0x7B)
+        0x7A => 0x70, 0x78 => 0x71, 0x63 => 0x72, 0x76 => 0x73, 0x60 => 0x74, 0x61 => 0x75,
+        0x62 => 0x76, 0x64 => 0x77, 0x65 => 0x78, 0x6D => 0x79, 0x67 => 0x7A, 0x6F => 0x7B,
         _ => 0
     };
 }
@@ -120,7 +124,9 @@ public static class InputNames
         ["LShiftKey"] = 0xA0, ["RShiftKey"] = 0xA1,
         ["LControlKey"] = 0xA2, ["RControlKey"] = 0xA3,
         ["LMenu"] = 0xA4, ["RMenu"] = 0xA5,
-        ["Oemcomma"] = 0xBC, ["OemPeriod"] = 0xBE, ["Capital"] = 0x14
+        ["Oemcomma"] = 0xBC, ["OemPeriod"] = 0xBE, ["Capital"] = 0x14, ["Oemtilde"] = 0xC0,
+        ["F1"] = 0x70, ["F2"] = 0x71, ["F3"] = 0x72, ["F4"] = 0x73, ["F5"] = 0x74, ["F6"] = 0x75,
+        ["F7"] = 0x76, ["F8"] = 0x77, ["F9"] = 0x78, ["F10"] = 0x79, ["F11"] = 0x7A, ["F12"] = 0x7B
     };
 
     static readonly Dictionary<int, string> CodeToName;
@@ -199,6 +205,9 @@ public sealed class MacEngine : IDisposable
     Profile _profile;
     readonly object _lock = new();
 
+    /// <summary>Xbox or PlayStation (from the active profile): the prompt overlay matches that glyph family only.</summary>
+    public ControllerType ControllerType => _profile?.ControllerType ?? ControllerType.Xbox;
+
     record struct CBind(int Code, Binding B);
     CBind[] _binds = Array.Empty<CBind>();
     bool[] _mapped = new bool[InputNames.Max];
@@ -231,6 +240,7 @@ public sealed class MacEngine : IDisposable
 
     public MacEngine()
     {
+        ReloadHotkeys();
         EnsureBrowserExtensionInstalled();
         StartLocalGamepadServer();
         if (OperatingSystem.IsMacOS())
@@ -430,6 +440,50 @@ public sealed class MacEngine : IDisposable
                 return cgEvent;
             }
 
+            // F = Enter / Exit Vehicle: the vehicle detector decides quickly in the seconds after it (the key still reaches its binding)
+            if (isDown && code == 'F' && Active) Volatile.Write(ref _lastEnterExitMs, Environment.TickCount64);
+
+            // Weapon wheel slot keys (1-8 by default): hold the wheel button, point the look stick at the slot, release
+            int wheelIdx = MacAppSettings.Instance.WeaponWheelKeys ? Array.IndexOf(_hkWheel, code) : -1;
+            if (wheelIdx >= 0 && (Active || _swallowedDown[code]))
+            {
+                if (isDown)
+                {
+                    if (!_swallowedDown[code] && Active) { Volatile.Write(ref _wheelStart, Environment.TickCount64); _wheelSlot = wheelIdx; }
+                    _swallowedDown[code] = true;
+                }
+                else _swallowedDown[code] = false;
+                return IntPtr.Zero;
+            }
+
+            // Stick hold (keyboard key variant)
+            int hkHold = _hkHold;
+            if (hkHold != 0 && code == hkHold && (Active || _stickHold || _swallowedDown[code]))
+            {
+                if (isDown) { _stickHold = Active; _swallowedDown[code] = true; }
+                else { _stickHold = false; _swallowedDown[code] = false; }
+                return IntPtr.Zero;
+            }
+
+            // Quick scenario switcher: F1 On Foot, F2 Vehicles, F3 Melee, F4 Aiming (configurable)
+            if (Active && isDown && type == MacNative.kCGEventKeyDown)
+            {
+                string sc = code == _hkOnFoot ? ScenarioOnFoot : code == _hkVehicles ? ScenarioVehicles
+                          : code == _hkMelee ? "Melee" : code == _hkAiming ? "Aiming" : null;
+                if (sc != null)
+                {
+                    _swallowedDown[code] = true;
+                    SetScenario(sc);
+                    return IntPtr.Zero;
+                }
+            }
+            if (!isDown && _swallowedDown[code])
+            {
+                _swallowedDown[code] = false;
+                RecordKeyUp(code);
+                return IntPtr.Zero;
+            }
+
             if (Active && _mapped[code])
             {
                 if (isDown) RecordKeyDown(code); else RecordKeyUp(code);
@@ -470,6 +524,28 @@ public sealed class MacEngine : IDisposable
         }
 
         if (mCode is > 0 and < 0x100 && mDown.HasValue) _rawDown[mCode] = mDown.Value;
+
+        // Optional: holding right-click while On Foot switches to Aiming; releasing it goes back (the click still reaches its binding)
+        if (mCode == 2 && mDown == true && Active && MacAppSettings.Instance.AutoSwitchAimOnRightClick &&
+            string.Equals(CurrentScenario, ScenarioOnFoot, StringComparison.OrdinalIgnoreCase))
+        {
+            SetScenario("Aiming");
+            _aimSwitchedFromOnFoot = true;
+        }
+        else if (mCode == 2 && mDown == false && _aimSwitchedFromOnFoot)
+        {
+            _aimSwitchedFromOnFoot = false;
+            if (string.Equals(CurrentScenario, "Aiming", StringComparison.OrdinalIgnoreCase)) SetScenario(ScenarioOnFoot);
+        }
+        // Stick hold (mouse button variant, default Mouse 4)
+        int hkHoldM = _hkHold;
+        if (hkHoldM != 0 && mCode == hkHoldM && mDown.HasValue && Capture == null && (Active || _stickHold || _swallowedDown[mCode]))
+        {
+            if (mDown.Value) { _stickHold = Active; _swallowedDown[mCode] = true; }
+            else { _stickHold = false; _swallowedDown[mCode] = false; }
+            return IntPtr.Zero;
+        }
+
         if (mDown == true && mCode != 0 && Capture is { } mCap)
         {
             Capture = null;
@@ -494,12 +570,74 @@ public sealed class MacEngine : IDisposable
     int[] _lastDoubleTap = Array.Empty<int>();
     long[] _pulseUntil = Array.Empty<long>();
 
-    public string CurrentScenario { get; set; } = "On Foot";
+    public const string ScenarioOnFoot = "On Foot", ScenarioVehicles = "Land / Water Vehicles";
+    public string CurrentScenario { get; private set; } = ScenarioOnFoot;
     long _lastMoveTick;
+
+    /// <summary>Switch scenario (hotkeys, vehicle detector); thread-safe.</summary>
+    volatile bool _aimSwitchedFromOnFoot;
+
+    public void SetScenario(string scenario)
+    {
+        if (string.Equals(CurrentScenario, scenario, StringComparison.OrdinalIgnoreCase)) return;
+        _aimSwitchedFromOnFoot = false;
+        CurrentScenario = scenario;
+        StateChanged?.Invoke();
+    }
+
+    long _lastEnterExitMs;
+    /// <summary>Tick count of the last F (Enter / Exit Vehicle) press while the pad is active, 0 if none.</summary>
+    public long LastEnterExitMs => Volatile.Read(ref _lastEnterExitMs);
+
+    // Cached hotkey codes (0 = disabled)
+    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkHold;
+    volatile bool _stickHold; // stick-hold key is down: the mouse places the stick and it stays there
+    readonly int[] _hkWheel = new int[8];
+    readonly bool[] _swallowedDown = new bool[InputNames.Max];
+
+    // ---- Weapon wheel slot keys ----
+    volatile int _wheelSlot = -1;   // slot being selected (0-7), -1 = none
+    long _wheelStart;               // TickCount64 when its key was pressed
+    /// <summary>Loadout wheel slot directions (degrees clockwise from up), measured on the game's wheel: 1 = top, clockwise.</summary>
+    static readonly double[] WheelSlotDeg = { 0, 56, 90, 126, 180, 234, 270, 304 };
+    // The stick only moves once the wheel is open (it opens partway into the hold); pushing it earlier turned the camera.
+    const int WheelStickLeadMs = 300, WheelStickMinMs = 300, WheelStickAfterMs = 150;
+
+    static int HotkeyCode(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return 0;
+        int c = InputNames.ToCode(name);
+        return c > 6 && c < 0x100 ? c : 0;
+    }
+
+    public void ReloadHotkeys()
+    {
+        var s = MacAppSettings.Instance;
+        _hkOnFoot = HotkeyCode(s.HotkeyOnFoot);
+        _hkVehicles = HotkeyCode(s.HotkeyVehicles);
+        _hkMelee = HotkeyCode(s.HotkeyMelee);
+        _hkAiming = HotkeyCode(s.HotkeyAiming);
+        // Stick hold also accepts the middle / side mouse buttons (it's used together with the mouse)
+        int hold = string.IsNullOrWhiteSpace(s.HotkeyStickHold) ? 0 : InputNames.ToCode(s.HotkeyStickHold);
+        _hkHold = hold is > 3 and < 0x100 ? hold : 0;
+        if (_hkHold == 0) _stickHold = false;
+        var wk = s.WeaponWheelSlotKeys ?? MacAppSettings.DefaultWheelKeys();
+        for (int i = 0; i < _hkWheel.Length; i++) _hkWheel[i] = i < wk.Length ? HotkeyCode(wk[i]) : 0;
+    }
+
+    /// <summary>Self-test hook: press a weapon wheel slot key as if typed.</summary>
+    public void SimulateWheelKeyForTest(int slot)
+    {
+        Volatile.Write(ref _wheelStart, Environment.TickCount64);
+        _wheelSlot = slot;
+    }
+    public void SimulateStickHoldForTest(bool down) => _stickHold = down && Active;
+    public void SimulateWheelElapsedForTest(long elapsedMs) => Volatile.Write(ref _wheelStart, Environment.TickCount64 - elapsedMs);
 
     public void StepTick(double dtMs)
     {
         long tick = Environment.TickCount64;
+        _nowMs += dtMs;
         Profile p; CBind[] binds;
         lock (_lock) { p = _profile; binds = _binds; }
         if (p == null) return;
@@ -513,13 +651,21 @@ public sealed class MacEngine : IDisposable
 
         if (active)
         {
+            var overridden = ScenarioOverrides(binds, CurrentScenario);
             for (int i = 0; i < binds.Length; i++)
             {
                 var (code, b) = binds[i];
-                if (!string.IsNullOrEmpty(b.Scenario) &&
-                    !b.Scenario.Equals("All", StringComparison.OrdinalIgnoreCase) &&
-                    !b.Scenario.Equals(CurrentScenario, StringComparison.OrdinalIgnoreCase))
+                bool isGlobal = string.IsNullOrEmpty(b.Scenario) || b.Scenario.Equals("All", StringComparison.OrdinalIgnoreCase);
+                // A key bound in the current scenario (e.g. W = gas in Vehicles) overrides its "All" binding (W = walk).
+                if ((isGlobal && overridden[code]) ||
+                    (!isGlobal && !b.Scenario.Equals(CurrentScenario, StringComparison.OrdinalIgnoreCase)))
+                {
+                    // keep inactive binds in sync so switching scenario doesn't replay earlier presses (phantom taps)
+                    _lastPress[i] = _pressCount[code];
+                    _lastTap[i] = _tapCount[code];
+                    _lastDoubleTap[i] = _doubleTapCount[code];
                     continue;
+                }
 
                 bool newEdge = false, heldSignal = false;
                 switch (b.Activator)
@@ -589,35 +735,90 @@ public sealed class MacEngine : IDisposable
         int dx = Interlocked.Exchange(ref _accX, 0), dy = Interlocked.Exchange(ref _accY, 0);
         var ms = p.Mouse;
         if (dx != 0 || dy != 0) _lastMoveTick = tick;
-        if (active && ms.Stick != MouseStick.None)
+        double dt = dtMs;
+        if (active && ms.Stick != MouseStick.None && _stickHold)
         {
-            double tau = Math.Clamp(ms.SmoothingMs, 2.0, 40.0);
-            double decay = Math.Exp(-dtMs / tau);
-            _vx = _vx * decay + (dx / tau);
-            _vy = _vy * decay + (dy / tau);
-
-            if (dx == 0 && dy == 0 && (tick - _lastMoveTick) > Math.Max(14, tau * 1.4))
-            {
-                _vx *= 0.45;
-                _vy *= 0.45;
-                if (Math.Abs(_vx) < 0.015) _vx = 0;
-                if (Math.Abs(_vy) < 0.015) _vy = 0;
-            }
+            // Stick hold: the mouse moves the stick like a thumb and it STAYS there (no spring back to centre).
+            // Hold down -> stays fully down (hotwiring); move in circles -> the stick rotates along its edge
+            // (key cloner). Released -> back to centre and normal mouse look.
+            if (!_holding) { _holding = true; _hx = _hy = 0; _vx = _vy = 0; _fcx = _fcy = 0; _mouseVel.Reset(); }
+            double gy = ms.InvertY ? dy : -dy;
+            _hx += dx / StickHoldCounts; _hy += gy / StickHoldCounts;
+            Circle(ref _hx, ref _hy);
+            if (ms.Stick == MouseStick.Right) { rx = Math.Clamp(rx + _hx, -1, 1); ry = Math.Clamp(ry + _hy, -1, 1); Circle(ref rx, ref ry); }
+            else { lx = Math.Clamp(lx + _hx, -1, 1); ly = Math.Clamp(ly + _hy, -1, 1); Circle(ref lx, ref ly); }
+        }
+        else if (active && ms.Stick != MouseStick.None)
+        {
+            if (_holding) { _holding = false; _hx = _hy = 0; }
+            // Mouse speed over a short rolling window (shared MouseVelocity): low lag, no coasting after the
+            // mouse stops, and the turn stays proportional to the distance moved.
+            (_vx, _vy) = _mouseVel.Step(_nowMs, dx, dy, ms.SmoothingMs);
 
             double ix = _vx * ms.SensitivityX / 60.0, iy = -_vy * ms.SensitivityY / 60.0;
             if (ms.InvertY) iy = -iy;
             double mag = Math.Sqrt(ix * ix + iy * iy);
-            if (mag > 0.004)
+            // Turn intent u along (dx, dy): may exceed full stick (1) on fast flicks.
+            double u = mag > 0.003 ? Math.Pow(mag, Math.Max(0.1, ms.Curve)) : 0;
+            double ux = mag > 0.003 ? ix / mag * u : 0, uy = mag > 0.003 ? iy / mag * u : 0;
+            double carryMax = Math.Clamp(ms.FlickCarryMs, 0, 1000);
+            if (carryMax <= 0) { _fcx = _fcy = 0; }
+            else
             {
-                double c = Math.Min(1, Math.Pow(Math.Min(mag, 1), Math.Max(0.1, ms.Curve)));
+                // Flick carry: the part of a flick beyond full stick is owed and paid out while the request is below
+                // full, so a fast flick still turns as far as the mouse moved (the game caps turn speed at full stick).
+                double fc = Math.Sqrt(_fcx * _fcx + _fcy * _fcy);
+                if (fc > 0 && u > 0.05 && (ux * _fcx + uy * _fcy) / (u * fc) < -0.3) { _fcx = _fcy = 0; fc = 0; } // reversed: cancel
+                if (u > 1)
+                {
+                    _fcx += (ux - ux / u) * dt; _fcy += (uy - uy / u) * dt;
+                    ux /= u; uy /= u; u = 1;
+                    fc = Math.Sqrt(_fcx * _fcx + _fcy * _fcy);
+                    if (fc > carryMax) { _fcx *= carryMax / fc; _fcy *= carryMax / fc; }
+                }
+                else if (fc > 0)
+                {
+                    double take = Math.Min(1 - u, fc / Math.Max(dt, 0.25)); // stick units this tick
+                    double px = _fcx / fc * take, py = _fcy / fc * take;
+                    ux += px; uy += py;
+                    _fcx -= px * dt; _fcy -= py * dt;
+                    if (_fcx * _fcx + _fcy * _fcy < 1e-6) _fcx = _fcy = 0;
+                    u = Math.Sqrt(ux * ux + uy * uy);
+                    if (u > 1) { ux /= u; uy /= u; u = 1; }
+                }
+            }
+            if (u > 0.003)
+            {
+                double c = Math.Min(1, u);
                 double ad = Math.Clamp(ms.AntiDeadzone, 0, 95) / 100.0;
                 double outMag = Math.Min(1, ad + (1 - ad) * c);
-                double ox = ix / mag * outMag, oy = iy / mag * outMag;
+                double ox = ux / u * outMag, oy = uy / u * outMag;
                 if (ms.Stick == MouseStick.Right) { rx = Math.Clamp(rx + ox, -1, 1); ry = Math.Clamp(ry + oy, -1, 1); }
                 else { lx = Math.Clamp(lx + ox, -1, 1); ly = Math.Clamp(ly + oy, -1, 1); }
             }
         }
-        else { _vx = _vy = 0; }
+        else { _vx = _vy = 0; _fcx = _fcy = 0; _mouseVel.Reset(); }
+
+        // Weapon wheel slot pick: wheel button held for WeaponWheelHoldMs; the look stick (the one the mouse drives)
+        // points at the slot from shortly before the wheel opens until just after the button is released.
+        int ws = _wheelSlot;
+        if (ws >= 0)
+        {
+            long el = tick - Volatile.Read(ref _wheelStart);
+            int hold = Math.Clamp(MacAppSettings.Instance.WeaponWheelHoldMs, 300, 2000);
+            if (!active || el >= hold + WheelStickAfterMs) Interlocked.CompareExchange(ref _wheelSlot, -1, ws);
+            else
+            {
+                var wheelBtn = p.LayoutId == GtaLayoutId.LeftHanded ? PadTarget.RB : PadTarget.LB;
+                if (el < hold) btnMask |= 1u << (int)wheelBtn;
+                if (el >= Math.Max(WheelStickMinMs, hold - WheelStickLeadMs))
+                {
+                    double a = WheelSlotDeg[ws] * Math.PI / 180;
+                    if (p.Mouse.Stick == MouseStick.Left) { lx = Math.Sin(a); ly = Math.Cos(a); }
+                    else { rx = Math.Sin(a); ry = Math.Cos(a); }
+                }
+            }
+        }
 
         Snapshot = new PadSnapshot
         {
@@ -631,6 +832,23 @@ public sealed class MacEngine : IDisposable
         };
     }
     double _vx, _vy;
+    readonly MouseVelocity _mouseVel = new();
+    double _nowMs; // engine time: the sum of tick dt's (the tick loop measures them with a Stopwatch)
+    double _hx, _hy; bool _holding;   // stick-hold position (unit circle)
+    double _fcx, _fcy;                // flick carry: turn owed beyond full stick (stick-units x ms)
+    /// <summary>Mouse counts (pixels of raw movement) for a full stick deflection while the stick-hold key is held.</summary>
+    const double StickHoldCounts = 150;
+
+    CBind[] _ovBinds; string _ovScenario; bool[] _ovCodes = new bool[InputNames.Max];
+    bool[] ScenarioOverrides(CBind[] binds, string scenario)
+    {
+        if (ReferenceEquals(binds, _ovBinds) && string.Equals(scenario, _ovScenario, StringComparison.OrdinalIgnoreCase)) return _ovCodes;
+        var codes = new bool[InputNames.Max];
+        foreach (var (code, b) in binds)
+            if (!string.IsNullOrEmpty(b.Scenario) && b.Scenario.Equals(scenario, StringComparison.OrdinalIgnoreCase)) codes[code] = true;
+        _ovCodes = codes; _ovBinds = binds; _ovScenario = scenario;
+        return codes;
+    }
 
     void TickLoop()
     {

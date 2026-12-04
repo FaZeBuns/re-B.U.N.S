@@ -33,6 +33,51 @@ public static class Program
         if (args.Any(a => a.Equals("--self-test", StringComparison.OrdinalIgnoreCase)))
             return RunSelfTest();
 
+        // --scan-prompts <image...>: which button prompts the overlay detector finds in saved screenshots
+        int si = Array.FindIndex(args, a => a.Equals("--scan-prompts", StringComparison.OrdinalIgnoreCase));
+        if (si >= 0)
+        {
+            MacAppSettings.ReadOnly = true;
+            string dir = Path.Combine(Path.GetTempPath(), "rebuns-scan-icons-" + Environment.ProcessId);
+            PromptIconStore.DirOverride = dir;
+            try
+            {
+                var store = new PromptIconStore();
+                MacAppSettings.Instance.BundledIconsVersion = 0;
+                store.InstallBundled();
+                using var eng = new MacEngine();
+                // --ps: match the PlayStation icon set (default Xbox, like the app)
+                if (args.Any(a => a.Equals("--ps", StringComparison.OrdinalIgnoreCase)))
+                    eng.SetProfile(new Profile { ControllerType = ControllerType.PlayStation });
+                using var pd = new PromptDetector(eng, store, _ => { });
+                foreach (var f in args.Skip(si + 1).Where(a => !a.StartsWith("--")))
+                {
+                    using var g = OpenCvSharp.Cv2.ImRead(f, OpenCvSharp.ImreadModes.Grayscale);
+                    var found = pd.ScanFrameForTest(g);
+                    Console.WriteLine($"{Path.GetFileName(f)}\t{string.Join(",", found.OrderBy(t => t.ToString()))}");
+                }
+            }
+            finally { try { Directory.Delete(dir, true); } catch { } }
+            return 0;
+        }
+
+        // --classify <image...>: vehicle probability for saved screenshots (checks the detector without playing)
+        int ci = Array.FindIndex(args, a => a.Equals("--classify", StringComparison.OrdinalIgnoreCase));
+        if (ci >= 0)
+        {
+            using var m = VehicleModel.TryCreate(out var err);
+            if (m == null) { Console.WriteLine("model failed: " + err); return 1; }
+            foreach (var f in args.Skip(ci + 1))
+            {
+                using var src = SkiaSharp.SKBitmap.Decode(f);
+                if (src == null) { Console.WriteLine($"{f}\tunreadable"); continue; }
+                using var small = src.Resize(new SkiaSharp.SKImageInfo(VehicleModel.InW, VehicleModel.InH, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul), SkiaSharp.SKFilterQuality.High);
+                var (pv, pm) = m.Classify(small.Bytes);
+                Console.WriteLine($"{f}\t{pv:0.000}\tmenu {pm:0.000}");
+            }
+            return 0;
+        }
+
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         return 0;
     }
@@ -45,6 +90,7 @@ public static class Program
     static int RunSelfTest()
     {
         Console.WriteLine("=== re-B.U.N.S macOS Native Self-Test ===");
+        MacAppSettings.ReadOnly = true; // never touch the real settings file from a test run
         Console.WriteLine($"OS: {RuntimeInformationText()}");
 
         // 1. Test all 4 GTA 6 presets & 18 Tap/Hold callout specs
@@ -99,6 +145,145 @@ public static class Program
             throw new Exception("Local HTTP server did not return valid Gamepad Emulator HTML.");
         Console.WriteLine("Local Gamepad HTML Emulator served successfully at http://127.0.0.1:27654/ ✓");
 
+        // 6. Weapon wheel slot key: wheel button held, look stick points at the slot once the wheel is open
+        engine.SimulateInputForTest(InputNames.ToCode("W"), false);
+        engine.SimulateInputForTest(InputNames.ToCode("Mouse1"), false);
+        Thread.Sleep(60); // the mouse stop cutoff runs on real time: let the earlier mouse look settle
+        for (int i = 0; i < 30; i++) engine.StepTick(4.0);
+        engine.SimulateWheelKeyForTest(2); // slot 3 = right
+        engine.StepTick(4.0);
+        var w0 = engine.Snapshot;
+        var wheelBtn = rebuns.LayoutId == GtaLayoutId.LeftHanded ? PadTarget.RB : PadTarget.LB;
+        if (!w0.Has(wheelBtn)) throw new Exception("Weapon wheel: wheel button not held right after the slot key.");
+        short early = rebuns.Mouse.Stick == MouseStick.Left ? w0.LX : w0.RX;
+        if (Math.Abs((int)early) > 2000) throw new Exception("Weapon wheel: stick moved before the wheel opened (camera turn).");
+        engine.SimulateWheelElapsedForTest(MacAppSettings.Instance.WeaponWheelHoldMs - 100);
+        engine.StepTick(4.0);
+        var w1 = engine.Snapshot;
+        short late = rebuns.Mouse.Stick == MouseStick.Left ? w1.LX : w1.RX;
+        if (late < 30000) throw new Exception($"Weapon wheel: stick not pointing right at slot 3 (got {late}).");
+        Console.WriteLine($"Weapon wheel slot 3 -> {wheelBtn} held, stick {early} early / {late} once open ✓");
+
+        // 6b. Stick hold: the stick stays where the mouse put it (hotwiring: hold + move down)
+        Thread.Sleep(Math.Max(0, MacAppSettings.Instance.WeaponWheelHoldMs + 200)); // let the wheel pick finish
+        engine.StepTick(4.0);
+        engine.SimulateStickHoldForTest(true);
+        engine.SimulateInputForTest(0, false, mouseDx: 0, mouseDy: 400); // mouse down a lot
+        engine.StepTick(4.0);
+        for (int i = 0; i < 20; i++) engine.StepTick(4.0);           // mouse still: the stick must stay down
+        var sh = engine.Snapshot;
+        short shY = rebuns.Mouse.Stick == MouseStick.Left ? sh.LY : sh.RY;
+        if (shY > -30000) throw new Exception($"Stick hold: stick did not stay fully down (got {shY}).");
+        engine.SimulateStickHoldForTest(false);
+        for (int i = 0; i < 40; i++) engine.StepTick(4.0);
+        var sr = engine.Snapshot;
+        short srY = rebuns.Mouse.Stick == MouseStick.Left ? sr.LY : sr.RY;
+        if (Math.Abs((int)srY) > 2000) throw new Exception($"Stick hold: stick did not return to centre after release (got {srY}).");
+        Console.WriteLine($"Stick hold: stays at {shY} while held, back to {srY} on release ✓");
+
+        // 6c. Flick carry: a flick far beyond full stick keeps turning at full stick after the mouse stops
+        rebuns.Mouse.FlickCarryMs = 250;
+        engine.SimulateInputForTest(0, false, mouseDx: 4000, mouseDy: 0);
+        engine.StepTick(4.0);
+        int fullTicks = 0;
+        for (int i = 0; i < 60; i++)
+        {
+            engine.StepTick(4.0);
+            var fs = engine.Snapshot;
+            short fx = rebuns.Mouse.Stick == MouseStick.Left ? fs.LX : fs.RX;
+            if (fx > 30000) fullTicks++;
+        }
+        if (fullTicks < 5) throw new Exception($"Flick carry: no carried turn after a big flick ({fullTicks} full-stick ticks).");
+        for (int i = 0; i < 200; i++) engine.StepTick(4.0);
+        Console.WriteLine($"Flick carry: {fullTicks} extra full-stick ticks after the flick ✓");
+
+        // 6d. Mouse filter: a tiny nudge holds the stick about one 60 fps frame; a real movement stops within one smoothing window
+        for (int i = 0; i < 400; i++) engine.StepTick(1.0);
+        short Look(PadSnapshot sn) => rebuns.Mouse.Stick == MouseStick.Left ? sn.LX : sn.RX;
+        engine.SimulateInputForTest(0, false, mouseDx: 1, mouseDy: 0);
+        int nudgeMs = 0;
+        for (int i = 0; i < 100; i++) { engine.StepTick(1.0); if (Look(engine.Snapshot) != 0) nudgeMs++; }
+        if (nudgeMs < 16 || nudgeMs > 20) throw new Exception($"Mouse filter: a 1-count nudge held the stick {nudgeMs} ms (expected ~17).");
+        for (int i = 0; i < 300; i++) { engine.SimulateInputForTest(0, false, mouseDx: 2, mouseDy: 0); engine.StepTick(1.0); }
+        int stopMs = 0;
+        while (stopMs < 200 && Look(engine.Snapshot) != 0) { engine.StepTick(1.0); stopMs++; }
+        double win = Math.Max(rebuns.Mouse.SmoothingMs, 17); // the window is at least one 60 fps frame
+        if (stopMs > win + 3) throw new Exception($"Mouse filter: the stick kept turning {stopMs} ms after the mouse stopped (window {win} ms).");
+        Console.WriteLine($"Mouse filter: 1-count nudge holds {nudgeMs} ms, stops {stopMs} ms after the mouse ✓");
+
+        // 7. Scenario switching API
+        engine.SetScenario(MacEngine.ScenarioVehicles);
+        if (engine.CurrentScenario != MacEngine.ScenarioVehicles) throw new Exception("SetScenario did not switch.");
+        engine.SetScenario(MacEngine.ScenarioOnFoot);
+        Console.WriteLine("Scenario switching ✓");
+
+        // 8. Vehicle detector model loads in ONNX Runtime and gives a probability
+        double pv = MacVehicleDetector.SelfTestClassify();
+        if (double.IsNaN(pv) || pv < 0 || pv > 1) throw new Exception($"Vehicle model returned {pv}.");
+        Console.WriteLine($"Vehicle detector model (ONNX Runtime) loaded, blank frame -> vehicle {pv:P0} ✓");
+
+        // 8b. Menus switch to On Foot and the previous scenario comes back when they close
+        {
+            var ms = new MenuSwitch(); string scen = MacEngine.ScenarioVehicles;
+            void Feed(double p, int n) { for (int i = 0; i < n; i++) ms.Step(p, scen, s => scen = s, null); }
+            Feed(0.9, 2); if (scen != MacEngine.ScenarioVehicles) throw new Exception("Menu switch: switched on 2 frames.");
+            Feed(0.9, 1); if (scen != MacEngine.ScenarioOnFoot) throw new Exception("Menu switch: did not switch to On Foot in a menu.");
+            Feed(0.1, 3); if (scen != MacEngine.ScenarioVehicles) throw new Exception("Menu switch: did not restore Vehicles after the menu.");
+            Feed(0.95, 3); scen = "Melee"; Feed(0.0, 3);
+            if (scen != "Melee") throw new Exception("Menu switch: overrode a scenario picked during the menu.");
+            var (v2, m2) = MenuSwitch.FromLogits(new float[] { 0, 0 });
+            var (v4, m4) = MenuSwitch.FromLogits(new float[] { 0, 0, 5, 0 });
+            if (m2 != 0 || Math.Abs(v2 - 0.5) > 1e-9 || m4 < 0.9 || Math.Abs(v4 - 0.5) > 1e-9) throw new Exception("Menu switch: logits mapping wrong.");
+            Console.WriteLine("Menu switch: menu -> On Foot -> back to Vehicles ✓");
+        }
+
+        // 9. Screen capture APIs callable (CI runners have no Screen Recording permission, so a capture may fail)
+        if (OperatingSystem.IsMacOS())
+        {
+            bool perm = MacScreen.HasPermission();
+            var names = MacScreen.DisplayNames();
+            bool cap = perm && MacScreen.Capture(0, (new byte[VehicleModel.InW * VehicleModel.InH * 4], VehicleModel.InW, VehicleModel.InH));
+            Console.WriteLine($"Screen capture: permission={perm}, displays={names.Count} [{string.Join("; ", names)}], capture={cap} ✓");
+        }
+
+        // 10. Button prompt overlay: OpenCV loads, built-in icons install, and icons pasted into a 4K frame are found
+        string iconDir = Path.Combine(Path.GetTempPath(), "rebuns-selftest-icons-" + Environment.ProcessId);
+        PromptIconStore.DirOverride = iconDir;
+        try
+        {
+            var store = new PromptIconStore();
+            MacAppSettings.Instance.BundledIconsVersion = 0; // install into the temp folder regardless (settings are read-only here)
+            store.InstallBundled();
+            if (store.Count < 10) throw new Exception($"Expected the built-in prompt icons, got {store.Count}.");
+            using var frame = new OpenCvSharp.Mat(2160, 3840, OpenCvSharp.MatType.CV_8UC1, OpenCvSharp.Scalar.All(40));
+            var placed = new[] { (PadTarget.A, 900, 700), (PadTarget.Y, 2500, 1400), (PadTarget.LB, 1800, 300) };
+            foreach (var (t, x, y) in placed)
+            {
+                using var icon = OpenCvSharp.Cv2.ImRead(Path.Combine(iconDir, $"gta6menu_{t}.png"), OpenCvSharp.ImreadModes.Unchanged);
+                if (icon.Empty()) throw new Exception($"Built-in icon {t} missing.");
+                for (int iy = 0; iy < icon.Height; iy++)
+                    for (int ix = 0; ix < icon.Width; ix++)
+                    {
+                        var px = icon.At<OpenCvSharp.Vec4b>(iy, ix);
+                        double a = px.Item3 / 255.0, g = 0.114 * px.Item0 + 0.587 * px.Item1 + 0.299 * px.Item2;
+                        frame.Set(y + iy, x + ix, (byte)Math.Round(g * a + 40 * (1 - a)));
+                    }
+            }
+            using var pd = new PromptDetector(engine, store, _ => { });
+            var found = pd.ScanFrameForTest(frame);
+            Console.WriteLine($"Prompt overlay (OpenCV {OpenCvSharp.Cv2.GetVersionString()}): {store.Count} icons, found [{string.Join(", ", found)}] in a synthetic 4K frame");
+            foreach (var (t, _, _) in placed)
+                if (!found.Contains(t)) throw new Exception($"Prompt overlay did not find the {t} icon.");
+            if (found.Length > placed.Length) throw new Exception("Prompt overlay found icons that are not there.");
+            Console.WriteLine("Prompt overlay detection ✓");
+
+        }
+        finally
+        {
+            PromptIconStore.DirOverride = null;
+            try { Directory.Delete(iconDir, true); } catch { }
+        }
+
         engine.Stop();
         Console.WriteLine("=== ALL re-B.U.N.S macOS SELF-TESTS PASSED ✓ ===");
         return 0;
@@ -114,6 +299,30 @@ public class MacAppSettings
     public bool AutoCheckUpdates { get; set; } = true;
     public bool HasCompletedInitialSetup { get; set; }
     public string LastSelectedProfile { get; set; } = "";
+
+    // Quick scenario switcher (F-keys may need fn on a Mac keyboard)
+    public string HotkeyOnFoot { get; set; } = "F1";
+    public string HotkeyVehicles { get; set; } = "F2";
+    public string HotkeyMelee { get; set; } = "F3";
+    public string HotkeyAiming { get; set; } = "F4";
+    public bool AutoSwitchAimOnRightClick { get; set; } = false;
+    public string HotkeyStickHold { get; set; } = "Mouse4";  // hold: the mouse places the stick and it stays (hotwiring / key cloner)
+
+    // Weapon wheel slot keys
+    public bool WeaponWheelKeys { get; set; } = false;
+    public int WeaponWheelHoldMs { get; set; } = 700;       // how long the wheel button is held (opens the Loadout)
+    public string[] WeaponWheelSlotKeys { get; set; } = DefaultWheelKeys(); // keys for Loadout slots 1-8 (1 = top, clockwise)
+    public static string[] DefaultWheelKeys() => new[] { "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8" };
+
+    // Experimental picture-based On Foot / Vehicles detector
+    public bool AutoScenarioFromPicture { get; set; } = false;
+    public bool RecordScenarioSamples { get; set; } = false;
+    public int DetectorDisplay { get; set; } = 0;           // index into the active display list (0 = main display)
+
+    // Experimental button prompt overlay (ported from Windows)
+    public bool OverlayEnabled { get; set; } = false;
+    public double OverlayMatchScore { get; set; } = 0.70;   // masked full-res score needed to show a label
+    public int BundledIconsVersion { get; set; }             // last built-in prompt-icon set installed
 
     static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -132,8 +341,12 @@ public class MacAppSettings
         return new();
     }
 
+    /// <summary>Self-test: never write settings (on a Windows dev PC this path is the Windows app's settings file).</summary>
+    public static bool ReadOnly;
+
     public void Save()
     {
+        if (ReadOnly) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
@@ -163,6 +376,11 @@ public class MacApp : Application
 public class MacMainWindow : Window
 {
     readonly MacEngine _engine = new();
+    readonly MacVehicleDetector _detector;
+    readonly PromptIconStore _icons;
+    readonly PromptDetector _prompt;
+    readonly MacPromptOverlayWindow _ovWin;
+    readonly string _overlayError;
     readonly List<Profile> _profiles;
     Profile _cur;
     PadTarget _sel = PadTarget.DUp;
@@ -252,6 +470,10 @@ public class MacMainWindow : Window
         };
         rightHdr.Children.Add(emuBtn);
 
+        var expBtn = MakeGtaButton("🧪 Experimental", false);
+        expBtn.Click += (_, _) => ShowExperimentalWindow();
+        rightHdr.Children.Add(expBtn);
+
         var accessBtn = MakeGtaButton(MacEngine.IsAccessibilityTrusted() ? "✓ macOS Ready" : "⚠ Grant Accessibility", false);
         accessBtn.Click += (_, _) => ShowMacSetupDialog();
         rightHdr.Children.Add(accessBtn);
@@ -275,7 +497,7 @@ public class MacMainWindow : Window
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(8, 2),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock { Text = "v1.6.4 · macOS", FontSize = 11, FontWeight = FontWeight.Bold, Foreground = new SolidColorBrush(Color.Parse("#E0D0E8")) }
+            Child = new TextBlock { Text = $"v{Assembly.GetExecutingAssembly().GetName().Version} · macOS", FontSize = 11, FontWeight = FontWeight.Bold, Foreground = new SolidColorBrush(Color.Parse("#E0D0E8")) }
         });
         leftHdr.Children.Add(new TextBlock { Text = "re-B.U.N.S · GTA 6 KEYBOARD & MOUSE", FontSize = 12, FontWeight = FontWeight.Bold, Foreground = new SolidColorBrush(Color.Parse("#E0D0E8")), VerticalAlignment = VerticalAlignment.Center });
         hdr.Children.Add(leftHdr);
@@ -486,6 +708,17 @@ public class MacMainWindow : Window
         Content = rootGrid;
 
         _engine.StateChanged += () => Dispatcher.UIThread.Post(UpdateStatus);
+        _detector = new MacVehicleDetector(_engine);
+        try
+        {
+            _icons = new PromptIconStore();
+            _icons.InstallBundled();
+            _ovWin = new MacPromptOverlayWindow(() => _cur);
+            _prompt = new PromptDetector(_engine, _icons, s => _ovWin.Post(s));
+            if (MacAppSettings.Instance.OverlayEnabled) _ovWin.Show();
+        }
+        catch (Exception ex) { PromptLog.Write("Button prompt overlay failed to start", ex); _overlayError = ex.Message; }
+        Closed += (_, _) => { _prompt?.Dispose(); _ovWin?.Close(); _detector.Dispose(); _engine.Dispose(); };
         RefreshSchematic();
         UpdateStatus();
 
@@ -806,10 +1039,175 @@ public class MacMainWindow : Window
         await dlg.ShowDialog(this);
     }
 
+    // ================= Experimental features (ported from Windows, untested on a real Mac) =================
+    Window _expWin;
+
+    void ShowExperimentalWindow()
+    {
+        if (_expWin != null) { _expWin.Activate(); return; }
+        var s = MacAppSettings.Instance;
+        var dim = new SolidColorBrush(Color.Parse("#E0D0E8"));
+        var pink = new SolidColorBrush(Color.Parse("#F687B3"));
+        var sp = new StackPanel { Margin = new Thickness(22), Spacing = 8 };
+        void Head(string t) => sp.Children.Add(new TextBlock { Text = t, FontSize = 12, FontWeight = FontWeight.ExtraBold, Foreground = pink, Margin = new Thickness(0, 10, 0, 0) });
+        void Note(string t) => sp.Children.Add(new TextBlock { Text = t, FontSize = 11.5, Foreground = dim, TextWrapping = TextWrapping.Wrap });
+        CheckBox Check(string t, bool v, Action<bool> set)
+        {
+            var cb = new CheckBox { Content = new TextBlock { Text = t, Foreground = Brushes.White, FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap }, IsChecked = v };
+            cb.IsCheckedChanged += (_, _) => { set(cb.IsChecked == true); s.Save(); };
+            sp.Children.Add(cb);
+            return cb;
+        }
+        // A button that shows a key and rebinds it on click (next key / mouse press)
+        Button KeyButton(Func<string> get, Action<string> set)
+        {
+            var b = MakeGtaButton(InputNames.Pretty(get() ?? "") is { Length: > 0 } t ? t : "—", false);
+            b.MinWidth = 70;
+            b.Click += (_, _) =>
+            {
+                b.Content = "press…";
+                _engine.Capture = name => Dispatcher.UIThread.Post(() =>
+                {
+                    if (name == "Escape") name = ""; // Esc clears
+                    set(name); s.Save(); _engine.ReloadHotkeys();
+                    b.Content = name.Length > 0 ? InputNames.Pretty(name) : "—";
+                });
+            };
+            return b;
+        }
+        StackPanel Row(string label, Control c)
+        {
+            var r = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            r.Children.Add(new TextBlock { Text = label, Width = 150, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center });
+            r.Children.Add(c);
+            return r;
+        }
+
+        sp.Children.Add(new TextBlock { Text = "🧪  EXPERIMENTAL — ported from Windows, not yet tested on a Mac", FontSize = 15, FontWeight = FontWeight.ExtraBold, Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap });
+        Note("These work on the Windows version. On macOS they are new and untested — please report what works and what doesn't.");
+
+        // Scenario hotkeys
+        Head("SCENARIO HOTKEYS");
+        Note("Switch which bindings are active while playing. On most Mac keyboards hold fn for F1-F4. Click a key to change it (Esc clears).");
+        sp.Children.Add(Row("On Foot", KeyButton(() => s.HotkeyOnFoot, v => s.HotkeyOnFoot = v)));
+        sp.Children.Add(Row("Land / Water Vehicles", KeyButton(() => s.HotkeyVehicles, v => s.HotkeyVehicles = v)));
+        sp.Children.Add(Row("Melee", KeyButton(() => s.HotkeyMelee, v => s.HotkeyMelee = v)));
+        sp.Children.Add(Row("Aiming", KeyButton(() => s.HotkeyAiming, v => s.HotkeyAiming = v)));
+        Check("Auto-switch to Aiming while holding right-click (On Foot only)", s.AutoSwitchAimOnRightClick, v => s.AutoSwitchAimOnRightClick = v);
+
+        // Vehicle detector
+        Head("ON FOOT / VEHICLES DETECTOR (PICTURE BASED)");
+        Note("Looks at the screen about 5 times a second while the pad is locked and switches On Foot ↔ Vehicles by itself. After pressing F (enter / exit vehicle) it switches within about a second; otherwise it waits until it is very sure. Needs the Screen Recording permission; the game should fill the chosen display.");
+        Check("Switch On Foot / Vehicles automatically from the picture", s.AutoScenarioFromPicture, v => s.AutoScenarioFromPicture = v);
+        Check("Record training samples (one screenshot a second into a folder named after the current scenario)", s.RecordScenarioSamples, v => s.RecordScenarioSamples = v);
+        Note("While recording, keep the scenario right with your hotkeys. The first 2 s after a scenario change and the first 3 s after F are skipped.");
+        var displays = MacScreen.DisplayNames();
+        var dispBox = new ComboBox { ItemsSource = displays.Count > 0 ? displays : new List<string> { "Display 1 (main)" }, SelectedIndex = Math.Clamp(s.DetectorDisplay, 0, Math.Max(0, displays.Count - 1)), MinWidth = 260 };
+        dispBox.SelectionChanged += (_, _) => { if (dispBox.SelectedIndex >= 0) { s.DetectorDisplay = dispBox.SelectedIndex; s.Save(); } };
+        sp.Children.Add(Row("Game display", dispBox));
+        var permRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var permBtn = MakeGtaButton(MacScreen.HasPermission() ? "✓ Screen Recording allowed" : "⚠ Allow Screen Recording", false);
+        permBtn.Click += (_, _) => { if (!MacScreen.RequestPermission()) MacScreen.OpenPermissionSettings(); };
+        var folderBtn = MakeGtaButton("Open samples folder", false);
+        folderBtn.Click += (_, _) =>
+        {
+            try { Directory.CreateDirectory(MacSampleRecorder.Folder); Process.Start(new ProcessStartInfo("open", $"\"{MacSampleRecorder.Folder}\"") { UseShellExecute = false }); } catch { }
+        };
+        permRow.Children.Add(permBtn); permRow.Children.Add(folderBtn);
+        sp.Children.Add(permRow);
+        var detStatus = new TextBlock { Foreground = new SolidColorBrush(Color.Parse("#3DDC97")), FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap };
+        sp.Children.Add(detStatus);
+
+        // Button prompt overlay
+        Head("BUTTON PROMPT OVERLAY");
+        Note("Shows your key on top of the game's controller prompts (A, ✕, LB, D-pad…) on the game display chosen above, and follows them as they move. Needs the Screen Recording permission; clicks pass through it. Uses the built-in Xbox and PlayStation 5 prompt icons.");
+        Check("Show my keys over button prompts", s.OverlayEnabled, v =>
+        {
+            s.OverlayEnabled = v;
+            if (_ovWin == null) return;
+            if (v) _ovWin.Show(); else _ovWin.Hide();
+        });
+        var scoreLbl = new TextBlock { Text = $"Match strictness: {s.OverlayMatchScore:0.00} (higher = fewer wrong labels, may miss some)", Foreground = Brushes.White, TextWrapping = TextWrapping.Wrap };
+        var scoreSlider = new Slider { Minimum = 0.5, Maximum = 0.95, Value = s.OverlayMatchScore, Width = 260 };
+        scoreSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != RangeBase.ValueProperty) return;
+            s.OverlayMatchScore = Math.Round(scoreSlider.Value, 2);
+            scoreLbl.Text = $"Match strictness: {s.OverlayMatchScore:0.00} (higher = fewer wrong labels, may miss some)"; s.Save();
+        };
+        sp.Children.Add(scoreLbl); sp.Children.Add(scoreSlider);
+        var ovStatus = new TextBlock { Foreground = new SolidColorBrush(Color.Parse("#3DDC97")), FontWeight = FontWeight.Bold, TextWrapping = TextWrapping.Wrap };
+        sp.Children.Add(ovStatus);
+
+        // Stick hold & flick carry
+        Head("STICK HOLD & FLICKS");
+        Note("Stick hold: while the key is held, the mouse moves the stick like your thumb and it stays there instead of springing back. Hotwiring: hold it and move the mouse down. Key cloner: hold it and move the mouse in circles.");
+        sp.Children.Add(Row("Stick hold key", KeyButton(() => s.HotkeyStickHold, v => s.HotkeyStickHold = v)));
+        Note("Flick carry: a fast mouse flick turns as far as the mouse moved, even though the game caps turning speed at full stick (0 = off).");
+        var flickLbl = new TextBlock { Text = $"Flick carry: {_cur.Mouse.FlickCarryMs:0} ms", Foreground = Brushes.White };
+        var flickSlider = new Slider { Minimum = 0, Maximum = 1000, Value = _cur.Mouse.FlickCarryMs, Width = 260 };
+        flickSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != RangeBase.ValueProperty) return;
+            _cur.Mouse.FlickCarryMs = Math.Round(flickSlider.Value / 10) * 10;
+            flickLbl.Text = $"Flick carry: {_cur.Mouse.FlickCarryMs:0} ms"; _cur.Save();
+        };
+        sp.Children.Add(flickLbl); sp.Children.Add(flickSlider);
+
+        // Weapon wheel
+        Head("WEAPON WHEEL SLOT KEYS");
+        Note("Press a slot key to pick that Loadout slot: re-B.U.N.S holds the wheel button and points the look stick at the slot (1 = top, then clockwise). These keys take priority over bindings on the same keys.");
+        Check("Weapon wheel slot keys", s.WeaponWheelKeys, v => s.WeaponWheelKeys = v);
+        var holdLbl = new TextBlock { Text = $"Hold time: {s.WeaponWheelHoldMs} ms", Foreground = Brushes.White };
+        var holdSlider = new Slider { Minimum = 300, Maximum = 2000, Value = s.WeaponWheelHoldMs, Width = 260 };
+        holdSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != RangeBase.ValueProperty) return;
+            s.WeaponWheelHoldMs = (int)Math.Round(holdSlider.Value / 50) * 50;
+            holdLbl.Text = $"Hold time: {s.WeaponWheelHoldMs} ms"; s.Save();
+        };
+        sp.Children.Add(holdLbl); sp.Children.Add(holdSlider);
+        string[] slotNames = { "top", "top-right", "right", "bottom-right", "bottom", "bottom-left", "left", "top-left" };
+        var grid = new WrapPanel();
+        for (int i = 0; i < 8; i++)
+        {
+            int slot = i;
+            var cell = new StackPanel { Margin = new Thickness(0, 0, 10, 6), Spacing = 2 };
+            cell.Children.Add(new TextBlock { Text = $"Slot {slot + 1} ({slotNames[slot]})", FontSize = 11, Foreground = dim });
+            cell.Children.Add(KeyButton(
+                () => { var k = s.WeaponWheelSlotKeys ?? MacAppSettings.DefaultWheelKeys(); return slot < k.Length ? k[slot] : ""; },
+                v => { var k = (s.WeaponWheelSlotKeys ?? MacAppSettings.DefaultWheelKeys()).ToArray(); if (k.Length < 8) Array.Resize(ref k, 8); k[slot] = v; s.WeaponWheelSlotKeys = k; }));
+            grid.Children.Add(cell);
+        }
+        sp.Children.Add(grid);
+        var reset = MakeGtaButton("Reset slot keys to 1-8", false);
+        reset.Click += (_, _) => { s.WeaponWheelSlotKeys = MacAppSettings.DefaultWheelKeys(); s.Save(); _engine.ReloadHotkeys(); _expWin?.Close(); ShowExperimentalWindow(); };
+        sp.Children.Add(reset);
+
+        _expWin = new Window
+        {
+            Title = "re-B.U.N.S — Experimental (macOS)",
+            Width = 620, Height = 820,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = new SolidColorBrush(Color.Parse("#261230")),
+            Content = new ScrollViewer { Content = sp }
+        };
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        t.Tick += (_, _) =>
+        {
+            detStatus.Text = $"Scenario: {_engine.CurrentScenario}   ·   Detector: {_detector.Status}";
+            ovStatus.Text = "Overlay: " + (_overlayError != null ? "failed to start: " + _overlayError : _prompt?.StatusText() ?? "unavailable");
+            permBtn.Content = MacScreen.HasPermission() ? "✓ Screen Recording allowed" : "⚠ Allow Screen Recording";
+        };
+        t.Start();
+        _expWin.Closed += (_, _) => { t.Stop(); _engine.Capture = null; _expWin = null; };
+        _expWin.Show(this);
+    }
+
     void UpdateStatus()
     {
         _startBtn.Content = _engine.Running ? "■  STOP VIRTUAL PAD" : "▶  START VIRTUAL PAD";
         _startBtn.Background = new SolidColorBrush(Color.Parse(_engine.Running ? "#9A2842" : "#1E8A5A"));
-        _statusText.Text = !_engine.Running ? "STOPPED" : (_engine.Locked ? "LOCKED · CONTROLLER ON (⌘ = Unlock)" : "UNLOCKED · Press ⌘ to Lock");
+        _statusText.Text = !_engine.Running ? "STOPPED" : (_engine.Locked ? $"LOCKED · {_engine.CurrentScenario.ToUpperInvariant()} (⌘ = Unlock)" : "UNLOCKED · Press ⌘ to Lock");
     }
 }

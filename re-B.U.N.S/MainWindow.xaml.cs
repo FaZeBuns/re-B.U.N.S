@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -68,9 +68,12 @@ public partial class MainWindow : Window
         BuildPreviewCategories();
         BuildPad();
         BuildKeyboardAndMouse();
+        SetupKbScenarioCombo();
+        BuildHotkeysPanel();
         BuildGrid();
 
         _engine.StateChanged += () => Dispatcher.BeginInvoke(UpdateStatus);
+        InitPromptOverlay();
         _profiles = Profile.LoadAll();
         ProfileList.ItemsSource = _profiles;
         int idx = _profiles.FindIndex(p => p.Name == AppSettings.Instance.LastSelectedProfile);
@@ -113,6 +116,7 @@ public partial class MainWindow : Window
                 ShowLayoutPickerDialog();
                 AppSettings.Instance.HasCompletedInitialSetup = true;
                 AppSettings.Instance.Save();
+                ShowQuickSetup();
             }
             if (AppSettings.Instance.AutoCheckUpdates)
                 await CheckForUpdatesAsync(silentIfUpToDate: true);
@@ -183,12 +187,83 @@ public partial class MainWindow : Window
         try
         {
             Title = Localization.T("AppTitle");
-            if (SettingsHeaderTitle != null) SettingsHeaderTitle.Text = Localization.T("Settings");
             if (UpdateBtn != null) UpdateBtn.Content = Localization.T("CheckUpdates");
-            if (Footer != null) Footer.Text = Localization.T("HotkeysFooter");
+            RefreshFooter();
             RefreshDriverBadge();
         }
         catch { }
+    }
+
+    // ---- Hotkey display helpers ----
+    static bool IsKeySet(string k) => !string.IsNullOrWhiteSpace(k);
+
+    static bool IsWinKeyName(string k) => k is "LWin" or "RWin";
+
+    // Display name for a hotkey button / text
+    static string HkName(string k) => IsWinKeyName(k) ? "Windows Key" : InputNames.Pretty(k);
+
+    // Returns which hotkey a key input is bound to ("On Foot", "Vehicles", "Melee", "Aiming", "Lock / Unlock", "Stop") or null
+    static string HotkeyRoleOf(string input)
+    {
+        if (!IsKeySet(input)) return null;
+        var s = AppSettings.Instance;
+        bool Is(string k) => IsKeySet(k) && string.Equals(input, k, StringComparison.OrdinalIgnoreCase);
+        if (Is(s.HotkeyLock) || (IsWinKeyName(input) && (IsWinKeyName(s.HotkeyLock) || s.LockAlsoWindowsKey))) return "Lock / Unlock";
+        if (Is(s.HotkeyStop)) return "Stop";
+        if (Is(s.HotkeyOnFoot)) return "On Foot";
+        if (Is(s.HotkeyVehicles)) return "Vehicles";
+        if (Is(s.HotkeyMelee)) return "Melee";
+        if (Is(s.HotkeyAiming)) return "Aiming";
+        if (Is(s.HotkeyBicycle)) return "Bicycle";
+        if (Is(s.HotkeyAircraft)) return "Aircraft";
+        if (Is(s.HotkeyStickHold)) return "Stick hold";
+        if (s.WeaponWheelKeys && (s.WeaponWheelSlotKeys ?? AppSettings.DefaultWheelKeys()).Any(Is)) return "Weapon wheel slot";
+        return null;
+    }
+
+    static string HotkeyBadge(string role) => role switch
+    {
+        "Lock / Unlock" => "LOCK", "On Foot" => "FOOT", "Vehicles" => "CAR", "Melee" => "MELEE", "Aiming" => "AIM", "Bicycle" => "BIKE", "Aircraft" => "FLY", "Stop" => "STOP", "Stick hold" => "HOLD", "Weapon wheel slot" => "SLOT", _ => "KEY"
+    };
+
+    static string LockButtonText()
+    {
+        var s = AppSettings.Instance;
+        if (s.LockAlsoWindowsKey) return IsKeySet(s.HotkeyLock) ? $"{InputNames.Pretty(s.HotkeyLock)} or Win" : "Win";
+        return IsKeySet(s.HotkeyLock) ? HkName(s.HotkeyLock) : "None";
+    }
+
+    static string LockKeysText()
+    {
+        var s = AppSettings.Instance;
+        var parts = new List<string>();
+        if (IsKeySet(s.HotkeyLock)) parts.Add(HkName(s.HotkeyLock));
+        if (s.LockAlsoWindowsKey && !IsWinKeyName(s.HotkeyLock)) parts.Add("Windows Key");
+        return parts.Count == 0 ? "(no lock key set)" : string.Join(" or ", parts.Select(x => $"[{x}]"));
+    }
+
+    void RefreshFooter()
+    {
+        if (Footer == null) return;
+        var s = AppSettings.Instance;
+        if (s.HotkeysAreDefault) { Footer.Text = Localization.T("HotkeysFooter"); return; }
+
+        var parts = new List<string>();
+        var lockKeys = new List<string>();
+        if (IsKeySet(s.HotkeyLock)) lockKeys.Add(IsWinKeyName(s.HotkeyLock) ? "Win" : InputNames.Pretty(s.HotkeyLock));
+        if (s.LockAlsoWindowsKey && !IsWinKeyName(s.HotkeyLock)) lockKeys.Add("Win");
+        if (lockKeys.Count > 0) parts.Add($"[{string.Join(" / ", lockKeys)}] = Pause/Play");
+
+        var sc = new[] { s.HotkeyOnFoot, s.HotkeyVehicles, s.HotkeyMelee, s.HotkeyAiming, s.HotkeyBicycle, s.HotkeyAircraft }
+            .Select(k => IsKeySet(k) ? InputNames.Pretty(k) : "-").ToList();
+        if (sc.Any(k => k != "-")) parts.Add($"[{string.Join(" / ", sc)}] = Switch Scenario");
+
+        // Ctrl + Alt + Delete always stops; show the custom stop key only when it is something else
+        bool stopIsCtrlAltDel = IsKeySet(s.HotkeyStop) && s.StopRequiresCtrlAlt && s.HotkeyStop is "Delete" or "Back";
+        parts.Add("[CTRL+ALT+DEL] = Stop");
+        if (IsKeySet(s.HotkeyStop) && !stopIsCtrlAltDel)
+            parts.Add($"[{(s.StopRequiresCtrlAlt ? "CTRL+ALT+" : "")}{InputNames.Pretty(s.HotkeyStop).ToUpperInvariant()}] = Stop");
+        Footer.Text = string.Join("   ·   ", parts);
     }
 
     void PlayIntroSound()
@@ -257,7 +332,9 @@ public partial class MainWindow : Window
         "Melee",
         "Land / Water Vehicles",
         "Aircraft",
-        "Bicycle"
+        "Bicycle",
+        "Swimming",
+        "Parachute"
     };
 
     readonly List<(string Name, Ellipse Dot, TextBlock Label)> _previewRows = new();
@@ -375,16 +452,54 @@ public partial class MainWindow : Window
         CycleScheme(+1);
     }
 
-    void SchemeBox_Click(object sender, System.Windows.Input.MouseButtonEventArgs e) => CycleScheme(+1);
+    /// <summary>Click on the scheme box: pick any profile, and for a custom one, the game scheme its labels follow.</summary>
+    void SchemeBox_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject d && FindParent<Button>(d) != null) return; // the arrows handle themselves
+        var menu = new ContextMenu { PlacementTarget = (UIElement)sender, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        foreach (var p in _profiles)
+        {
+            var item = new MenuItem { Header = ProfileTitle(p), IsCheckable = true, IsChecked = ReferenceEquals(p, _cur), FontWeight = ReferenceEquals(p, _cur) ? FontWeights.Bold : FontWeights.Normal };
+            var picked = p;
+            item.Click += (_, _) => ProfileList.SelectedItem = picked;
+            menu.Items.Add(item);
+        }
+        if (_cur != null && _cur.LayoutId == GtaLayoutId.Custom)
+        {
+            menu.Items.Add(new Separator());
+            var labels = new MenuItem { Header = $"'{_cur.Name}' uses the game's labels for…" };
+            foreach (var info in Profile.GtaLayouts.Where(x => x.Id != GtaLayoutId.ReBuns))
+            {
+                var id = info.Id;
+                var sub = new MenuItem { Header = info.SchemeName, IsCheckable = true, IsChecked = _cur.SchemeId == id };
+                sub.Click += (_, _) => { _cur.BaseLayout = id; _lastJson = ""; Changed(); };
+                labels.Items.Add(sub);
+            }
+            menu.Items.Add(labels);
+        }
+        menu.IsOpen = true;
+        e.Handled = true;
+    }
 
+    static T FindParent<T>(DependencyObject d) where T : DependencyObject
+    {
+        for (; d != null; d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+            if (d is T t) return t;
+        return null;
+    }
+
+    /// <summary>A built-in scheme shows its scheme name; a custom profile shows its own name.</summary>
+    static string ProfileTitle(Profile p) =>
+        p.LayoutId != GtaLayoutId.Custom && Profile.GtaLayouts.FirstOrDefault(x => x.Id == p.LayoutId) is { } info &&
+        string.Equals(p.Name, info.ProfileName, StringComparison.OrdinalIgnoreCase) ? info.SchemeName : p.Name;
+
+    /// <summary>The arrows step through every profile: the 4 built-in schemes, then the custom ones.</summary>
     void CycleScheme(int delta)
     {
-        int total = Profile.GtaLayouts.Length;
-        int cur = _cur?.LayoutId is not null and not GtaLayoutId.Custom
-            ? (int)_cur.LayoutId
-            : 1;
-        int next = ((cur - 1 + delta + total) % total) + 1;
-        SelectOrCreateGtaLayout((GtaLayoutId)next, resetToDefault: false);
+        if (_profiles.Count == 0) return;
+        int at = Math.Max(0, _profiles.IndexOf(_cur));
+        ProfileList.SelectedItem = _profiles[(at + delta % _profiles.Count + _profiles.Count) % _profiles.Count];
+        UpdateSchemeHeader();
     }
 
     void HoldView_Click(object sender, RoutedEventArgs e)
@@ -419,6 +534,99 @@ public partial class MainWindow : Window
             btn.Foreground = active ? new SolidColorBrush(Color.FromRgb(0x2B, 0x16, 0x38)) : Brushes.White;
             btn.BorderBrush = active ? Brushes.White : new SolidColorBrush(Color.FromRgb(0x75, 0x4A, 0x84));
         }
+    }
+
+    // ================= play.xbox window =================
+    void PlayXbox_Click(object sender, RoutedEventArgs e)
+    {
+        bool fresh = PlayWindow.Current == null;
+        var w = PlayWindow.Open(PlayWindow.SavedScreen());
+        if (fresh)
+        {
+            // the mouse lock follows the play window's monitor while it is open
+            w.MonitorChanged += UpdateLockMonitor;
+            UpdateLockMonitor();
+        }
+    }
+
+    /// <summary>The mouse lock uses the play.xbox window's monitor, else the PS Remote Play window's, else the cursor's.</summary>
+    void UpdateLockMonitor() =>
+        _engine.LockBoundsOverride = PlayWindow.Current?.MonitorBounds ?? RemotePlay.MonitorBounds;
+
+    bool _remotePlayBusy, _remotePlayHooked;
+
+    async void PsRemotePlay_Click(object sender, RoutedEventArgs e)
+    {
+        if (_remotePlayBusy) return;
+        _remotePlayBusy = true;
+        try
+        {
+            var exe = RemotePlay.FindExe();
+            if (exe == null)
+            {
+                RemotePlay.Asset asset;
+                try { asset = await RemotePlay.LatestPortableAsync(); }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "Couldn't reach GitHub to get chiaki-ng: " + ex.Message, "PS Remote Play", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                var ok = MessageBox.Show(this,
+                    "PS Remote Play runs through chiaki-ng, a free, open-source PS5 / PS4 remote play app " +
+                    "(Sony's own app doesn't accept virtual controllers like re-B.U.N.S's).\n\n" +
+                    $"Download chiaki-ng {asset.Tag} ({asset.Size / 1048576.0:0} MB) from github.com/chiaki-ng/chiaki-ng and set it up now?\n\n" +
+                    "The download is checked against the checksum GitHub publishes for it before anything runs.",
+                    "Set up PS Remote Play", MessageBoxButton.YesNo, MessageBoxImage.Question);
+                if (ok != MessageBoxResult.Yes) return;
+
+                var win = new InstallProgressWindow($"Downloading {asset.Name}…") { Owner = this };
+                win.Show();
+                try
+                {
+                    var progress = new Progress<double>(v => win.Report(v, v >= 0.95 ? "Checking and unpacking…" : null));
+                    exe = await RemotePlay.InstallAsync(asset, progress, win.Cancel.Token);
+                }
+                catch (OperationCanceledException) { return; }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "chiaki-ng couldn't be set up: " + ex.Message, "PS Remote Play", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                finally { win.Close(); }
+                MessageBox.Show(this,
+                    "chiaki-ng is ready. The first time, sign in to PSN in chiaki-ng and register your PS5 (it walks you through it). " +
+                    "After that, ▶ PS REMOTE PLAY opens it fullscreen on your chosen monitor.",
+                    "PS Remote Play", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+
+            // PlayStation output: the virtual pad becomes a DualShock 4, so chiaki-ng sees PS buttons and the labels match
+            if (_controllerType != ControllerType.PlayStation) SetControllerType(ControllerType.PlayStation);
+            if (!_remotePlayHooked) { RemotePlay.Changed += UpdateLockMonitor; _remotePlayHooked = true; }
+            try { RemotePlay.Launch(exe, PlayWindow.SavedScreen()); }
+            catch (Exception ex) { MessageBox.Show(this, "chiaki-ng couldn't start: " + ex.Message, "PS Remote Play", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        }
+        finally { _remotePlayBusy = false; }
+    }
+
+    void PlayMonitor_Click(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu { PlacementTarget = (UIElement)sender, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        var saved = PlayWindow.SavedScreen();
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        for (int i = 0; i < screens.Length; i++)
+        {
+            var sc = screens[i];
+            var item = new MenuItem { Header = PlayWindow.ScreenLabel(sc, i), IsCheckable = true, IsChecked = sc.DeviceName == saved.DeviceName };
+            item.Click += (_, _) =>
+            {
+                AppSettings.Instance.PlayMonitorDevice = sc.DeviceName;
+                AppSettings.Instance.Save();
+                PlayWindow.Current?.MoveTo(sc); // an open window moves straight there
+                RemotePlay.MoveTo(sc);
+            };
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
     }
 
     void XboxToggle_Click(object sender, RoutedEventArgs e) => SetControllerType(ControllerType.Xbox);
@@ -463,24 +671,22 @@ public partial class MainWindow : Window
             PsToggleBtn.BorderBrush = !isXbox ? new SolidColorBrush(Color.FromRgb(0x56, 0x9C, 0xD6)) : inactiveBorder;
             PsToggleBtn.Foreground = !isXbox ? Brushes.White : inactiveFg;
         }
-
-        if (SchemeXboxBtn != null && SchemePsBtn != null)
-        {
-            SchemeXboxBtn.Background = isXbox ? new SolidColorBrush(Color.FromRgb(0x10, 0x7C, 0x10)) : new SolidColorBrush(Color.FromRgb(0x2B, 0x16, 0x38));
-            SchemeXboxBtn.BorderBrush = isXbox ? new SolidColorBrush(Color.FromRgb(0x3D, 0xDC, 0x97)) : new SolidColorBrush(Color.FromRgb(0x5A, 0x33, 0x66));
-            SchemeXboxBtn.Foreground = isXbox ? Brushes.White : inactiveFg;
-
-            SchemePsBtn.Background = !isXbox ? new SolidColorBrush(Color.FromRgb(0x00, 0x37, 0x91)) : new SolidColorBrush(Color.FromRgb(0x2B, 0x16, 0x38));
-            SchemePsBtn.BorderBrush = !isXbox ? new SolidColorBrush(Color.FromRgb(0x56, 0x9C, 0xD6)) : new SolidColorBrush(Color.FromRgb(0x5A, 0x33, 0x66));
-            SchemePsBtn.Foreground = !isXbox ? Brushes.White : inactiveFg;
-        }
     }
 
     void OpenLayoutPicker_Click(object sender, RoutedEventArgs e) => ShowLayoutPickerDialog();
 
+    void ShowQuickSetup()
+    {
+        var dlg = new QuickSetupWindow(_controllerType, AppSettings.Instance.OverlayEnabled, () => PlayXbox_Click(this, new RoutedEventArgs())) { Owner = this };
+        if (dlg.ShowDialog() != true) return;
+        if (dlg.Controller != _controllerType) SetControllerType(dlg.Controller);
+        AppSettings.Instance.OverlayEnabled = dlg.ShowLabels;
+        AppSettings.Instance.Save();
+    }
+
     void ShowLayoutPickerDialog()
     {
-        var curId = _cur?.LayoutId ?? GtaLayoutId.ReBuns;
+        var curId = _cur?.SchemeId ?? GtaLayoutId.ReBuns;
         var dlg = new GtaLayoutWindow(curId) { Owner = this };
         if (dlg.ShowDialog() == true)
             SelectOrCreateGtaLayout(dlg.SelectedLayout, dlg.ResetRequested);
@@ -515,18 +721,17 @@ public partial class MainWindow : Window
 
     void UpdateSchemeHeader()
     {
-        var curId = _cur?.LayoutId ?? GtaLayoutId.Custom;
-        var info = Profile.GtaLayouts.FirstOrDefault(x => x.Id == curId);
-        if (info != null)
-        {
-            SchemeNameText.Text = info.SchemeName;
-            SchemeIndexText.Text = $"{info.Index}  /  {Profile.GtaLayouts.Length}";
-        }
-        else
-        {
-            SchemeNameText.Text = _cur?.Name ?? "Custom";
-            SchemeIndexText.Text = "Custom";
-        }
+        // the box shows the selected profile (built-in scheme name, or the custom profile's own name) and where it is
+        // in the profile list the arrows step through
+        if (_cur == null) { SchemeNameText.Text = "—"; SchemeIndexText.Text = ""; return; }
+        SchemeNameText.Text = ProfileTitle(_cur);
+        SchemeNameText.TextTrimming = TextTrimming.CharacterEllipsis;
+        SchemeIndexText.Text = $"{_profiles.IndexOf(_cur) + 1}  /  {_profiles.Count}";
+        var scheme = Profile.GtaLayouts.FirstOrDefault(x => x.Id == _cur.SchemeId)?.SchemeName ?? "Default";
+        if (SchemeNameText.Parent is FrameworkElement box && box.Parent is Border border)
+            border.ToolTip = _cur.LayoutId == GtaLayoutId.Custom
+                ? $"{_cur.Name}: custom profile with {scheme} labels. Click to switch profile or change its labels; ◀ ▶ step through your profiles."
+                : $"{scheme}: built-in scheme. Click to pick a profile; ◀ ▶ step through your profiles.";
     }
 
     // ================= Driver & Updates =================
@@ -556,13 +761,32 @@ public partial class MainWindow : Window
         await CheckForUpdatesAsync(silentIfUpToDate: false);
     }
 
-    async Task CheckForUpdatesAsync(bool silentIfUpToDate)
-    {
-        UpdateBtn.IsEnabled = false;
-        UpdateStatusText.Text = "Checking GitHub for updates...";
-        var (rel, isNewer, err) = await Updater.CheckForUpdateAsync();
-        UpdateBtn.IsEnabled = true;
+    bool _checkingForUpdates;
 
+    async Task CheckForUpdatesAsync(bool silentIfUpToDate, bool sharedPlayPreview = false)
+    {
+        if (_checkingForUpdates) return;
+        _checkingForUpdates = true;
+        bool preview = sharedPlayPreview || Updater.IsSharedPlayPreview;
+        UpdateBtn.IsEnabled = false;
+        UpdateStatusText.Text = preview ? "Checking for Shared Play preview updates..." : "Checking GitHub for updates...";
+
+        try
+        {
+            var (rel, isNewer, err) = preview
+                ? await Updater.CheckForSharedPlayPreviewAsync()
+                : await Updater.CheckForUpdateAsync();
+            ShowUpdateCheckResult(rel, isNewer, err, silentIfUpToDate, preview);
+        }
+        finally
+        {
+            _checkingForUpdates = false;
+            UpdateBtn.IsEnabled = true;
+        }
+    }
+
+    void ShowUpdateCheckResult(ReleaseInfo rel, bool isNewer, string err, bool silentIfUpToDate, bool preview)
+    {
         if (err != null)
         {
             UpdateStatusText.Text = silentIfUpToDate ? "" : "Update check: " + err;
@@ -574,6 +798,12 @@ public partial class MainWindow : Window
 
         if (isNewer && rel != null)
         {
+            if (preview && !Updater.IsSharedPlayPreview)
+            {
+                UpdateStatusText.Text = "";
+                new UpdateWindow(rel) { Owner = this }.ShowDialog();
+                return;
+            }
             _pendingUpdate = rel;
             UpdateBtn.Content = $"⬇ Update to {rel.TagName}";
             UpdateBtn.Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x8A, 0x5A));
@@ -585,7 +815,7 @@ public partial class MainWindow : Window
         {
             UpdateStatusText.Text = "";
             if (!silentIfUpToDate)
-                MessageBox.Show($"You are running the latest version of re-B.U.N.S ({Updater.CurrentVersionString}).\n\nLatest GitHub release: {rel?.TagName ?? Updater.CurrentVersionString}",
+                MessageBox.Show($"No newer {(preview ? "Shared Play preview" : "release")} is available for re-B.U.N.S ({Updater.CurrentVersionString}).",
                     "re-B.U.N.S is Up to Date", MessageBoxButton.OK, MessageBoxImage.Information);
         }
     }
@@ -595,16 +825,40 @@ public partial class MainWindow : Window
 
     static readonly PadSpot[] Spots =
     {
-        new(PadTarget.LT, 465, 162, 16, "LT", true), new(PadTarget.RT, 615, 162, 16, "RT", true),
-        new(PadTarget.LB, 455, 192, 15, "LB", true), new(PadTarget.RB, 625, 192, 15, "RB", true),
-        new(PadTarget.Guide, 540, 218, 15, "❖"),
-        new(PadTarget.Back, 512, 250, 9, "⧉"), new(PadTarget.Start, 568, 250, 9, "≡"),
-        new(PadTarget.Y, 618, 226, 13, "Y"), new(PadTarget.X, 596, 248, 13, "X"),
-        new(PadTarget.B, 640, 248, 13, "B"), new(PadTarget.A, 618, 270, 13, "A"),
-        new(PadTarget.LS, 465, 250, 22, "L"), new(PadTarget.RS, 585, 312, 22, "R"),
-        new(PadTarget.DUp, 502, 294, 10, "▲"), new(PadTarget.DDown, 502, 330, 10, "▼"),
-        new(PadTarget.DLeft, 484, 312, 10, "◀"), new(PadTarget.DRight, 520, 312, 10, "▶"),
+        // positions measured on the GTA 6 controller art (pad_xbox.png drawn 360 wide at 360,185)
+        new(PadTarget.LT, 445, 145, 16, "LT", true), new(PadTarget.RT, 635, 145, 16, "RT", true),
+        new(PadTarget.LB, 435, 172, 15, "LB", true), new(PadTarget.RB, 645, 172, 15, "RB", true),
+        new(PadTarget.Guide, 540, 220, 13, "❖"),
+        new(PadTarget.Back, 515, 256, 8, "⧉"), new(PadTarget.Start, 565, 254, 8, "≡"),
+        new(PadTarget.Y, 630, 232, 12, "Y"), new(PadTarget.X, 607, 255, 12, "X"),
+        new(PadTarget.B, 653, 255, 12, "B"), new(PadTarget.A, 630, 279, 12, "A"),
+        new(PadTarget.LS, 449, 256, 21, "L"), new(PadTarget.RS, 585, 309, 21, "R"),
+        new(PadTarget.DUp, 494, 297, 8, "▲"), new(PadTarget.DDown, 494, 328, 8, "▼"),
+        new(PadTarget.DLeft, 479, 312, 8, "◀"), new(PadTarget.DRight, 510, 312, 8, "▶"),
     };
+
+    // PS5 DualSense: D-pad top-left, face buttons top-right, both sticks low and symmetric with the PS button
+    // between them, Create / Options beside the touchpad.
+    static readonly PadSpot[] PsSpots =
+    {
+        // positions measured on the GTA 6 controller art (pad_ps5.png drawn 360 wide at 360,185)
+        new(PadTarget.LT, 445, 145, 16, "L2", true), new(PadTarget.RT, 635, 145, 16, "R2", true),
+        new(PadTarget.LB, 435, 172, 15, "L1", true), new(PadTarget.RB, 645, 172, 15, "R1", true),
+        new(PadTarget.Back, 455, 215, 8, "⧉"), new(PadTarget.Start, 623, 214, 8, "≡"),
+        new(PadTarget.Guide, 540, 302, 9, "PS"),
+        new(PadTarget.Y, 650, 228, 12, "△"), new(PadTarget.X, 625, 255, 12, "□"),
+        new(PadTarget.B, 677, 255, 12, "○"), new(PadTarget.A, 650, 281, 12, "✕"),
+        new(PadTarget.DUp, 429, 234, 11, "▲"), new(PadTarget.DDown, 429, 275, 11, "▼"),
+        new(PadTarget.DLeft, 408, 255, 11, "◀"), new(PadTarget.DRight, 451, 255, 11, "▶"),
+        new(PadTarget.LS, 483, 303, 22, "L"), new(PadTarget.RS, 596, 303, 22, "R"),
+    };
+
+    // small PS5 buttons show an arrow / icon instead of a long name (SHARE, ✚↑ ...)
+    string SpotLabel(PadSpot s) => _controllerType == ControllerType.PlayStation && s.T is PadTarget.DUp or PadTarget.DDown or PadTarget.DLeft or PadTarget.DRight or PadTarget.Back or PadTarget.Start
+        ? s.Text : ControllerNames.Glyph(s.T, _controllerType);
+
+    PadSpot[] CurSpots => _controllerType == ControllerType.PlayStation ? PsSpots : Spots;
+    ControllerType? _padBuiltFor;
 
     void BuildPad()
     {
@@ -612,58 +866,8 @@ public partial class MainWindow : Window
         _shapes.Clear();
         _calloutRows.Clear();
 
-        // 1. Subtle Vice City Palm Tree Silhouettes in Bottom-Right (matching GTA 6 screenshots!)
-        try
-        {
-            DrawPalmSilhouette(720, 555, 360, -18);
-            DrawPalmSilhouette(855, 560, 310, 8);
-            DrawPalmSilhouette(975, 560, 345, -10);
-        }
-        catch { }
-
-        void DrawPalmSilhouette(double baseX, double baseY, double height, double tiltX)
-        {
-            try
-            {
-                var palmBrush = new SolidColorBrush(Color.FromArgb(48, 0x10, 0x05, 0x18));
-                double topX = baseX + tiltX, topY = baseY - height;
-                double cpX = baseX + tiltX * 0.4;
-                double cpY = baseY - height * 0.5;
-
-                // Use Invariant culture so numbers always format with '.' instead of ',' regardless of Windows regional settings
-                string trunkPath = FormattableString.Invariant($"M {baseX:0.#},{baseY:0.#} Q {cpX:0.#},{cpY:0.#} {topX:0.#},{topY:0.#}");
-                var trunk = new System.Windows.Shapes.Path
-                {
-                    Stroke = palmBrush,
-                    StrokeThickness = 11,
-                    Data = Geometry.Parse(trunkPath)
-                };
-                Pad.Children.Add(trunk);
-                string[] fronds =
-                {
-                    FormattableString.Invariant($"M {topX:0.#},{topY:0.#} Q {topX - 65:0.#},{topY - 30:0.#} {topX - 115:0.#},{topY + 25:0.#}"),
-                    FormattableString.Invariant($"M {topX:0.#},{topY:0.#} Q {topX - 55:0.#},{topY - 5:0.#}  {topX - 95:0.#},{topY + 60:0.#}"),
-                    FormattableString.Invariant($"M {topX:0.#},{topY:0.#} Q {topX - 35:0.#},{topY - 55:0.#} {topX - 75:0.#},{topY - 25:0.#}"),
-                    FormattableString.Invariant($"M {topX:0.#},{topY:0.#} Q {topX + 45:0.#},{topY - 50:0.#} {topX + 90:0.#},{topY - 15:0.#}"),
-                    FormattableString.Invariant($"M {topX:0.#},{topY:0.#} Q {topX + 65:0.#},{topY - 20:0.#} {topX + 115:0.#},{topY + 30:0.#}"),
-                    FormattableString.Invariant($"M {topX:0.#},{topY:0.#} Q {topX + 50:0.#},{topY + 5:0.#}  {topX + 85:0.#},{topY + 65:0.#}"),
-                };
-                foreach (var f in fronds)
-                {
-                    Pad.Children.Add(new System.Windows.Shapes.Path
-                    {
-                        Stroke = palmBrush,
-                        StrokeThickness = 7,
-                        StrokeEndLineCap = PenLineCap.Round,
-                        Data = Geometry.Parse(f)
-                    });
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"Failed to draw decorative palm: {ex.Message}");
-            }
-        }
+        // 1. The GTA 6 controls-screen palms (same layer for both controllers)
+        Pad.Children.Add(PadImage("palms.png", 0, 0, 1080, 560));
 
         // 2. Top Center Header: "ON FOOT" + Vertical Pointer Line down to controller (centered at X = 540)
         _schematicHeaderText = new TextBlock
@@ -685,49 +889,21 @@ public partial class MainWindow : Window
             StrokeThickness = 1.6
         });
 
-        // 3. White Xbox Series Controller Body in Center (shifted +50px right so X center = 540)
-        var shadow = new System.Windows.Shapes.Path
-        {
-            Fill = new SolidColorBrush(Color.FromArgb(65, 0x00, 0x00, 0x00)),
-            Data = Geometry.Parse("M 470,185 L 610,185 C 655,185 685,205 698,255 C 715,320 728,395 704,424 C 685,445 658,425 636,388 " +
-                                  "C 622,366 605,358 580,358 L 500,358 C 475,358 458,366 444,388 C 422,425 395,445 376,424 " +
-                                  "C 352,395 365,320 382,255 C 395,205 425,185 470,185 Z")
-        };
-        Canvas.SetTop(shadow, 8);
-        Pad.Children.Add(shadow);
-
-        var body = new System.Windows.Shapes.Path
-        {
-            Fill = new LinearGradientBrush(Color.FromRgb(0xFB, 0xF9, 0xFD), Color.FromRgb(0xDD, 0xCE, 0xE8), 90),
-            Stroke = new SolidColorBrush(Color.FromRgb(0x1C, 0x14, 0x24)),
-            StrokeThickness = 2.5,
-            Data = Geometry.Parse("M 470,185 L 610,185 C 655,185 685,205 698,255 C 715,320 728,395 704,424 C 685,445 658,425 636,388 " +
-                                  "C 622,366 605,358 580,358 L 500,358 C 475,358 458,366 444,388 C 422,425 395,445 376,424 " +
-                                  "C 352,395 365,320 382,255 C 395,205 425,185 470,185 Z")
-        };
-        Pad.Children.Add(body);
-
-        // Dark D-Pad circular dish
-        var dpadDish = new Ellipse
-        {
-            Width = 58, Height = 58,
-            Fill = new SolidColorBrush(Color.FromRgb(0x28, 0x28, 0x32)),
-            Stroke = new SolidColorBrush(Color.FromRgb(0x45, 0x45, 0x55)),
-            StrokeThickness = 1.5
-        };
-        Canvas.SetLeft(dpadDish, 502 - 29);
-        Canvas.SetTop(dpadDish, 312 - 29);
-        Pad.Children.Add(dpadDish);
+        // 3. The GTA 6 controller art in the centre (360 wide, X centre = 540): Xbox Series or PS5 DualSense
+        bool ps = _controllerType == ControllerType.PlayStation;
+        _padBuiltFor = _controllerType;
+        Pad.Children.Add(PadImage(ps ? "pad_ps5.png" : "pad_xbox.png", 360, 185, 360, double.NaN));
 
         // Controller buttons on the white controller
         _spotTexts.Clear();
-        foreach (var s in Spots)
+        foreach (var s in CurSpots)
         {
             Shape sh = s.Rect
                 ? new Rectangle { Width = s.R * 2.5, Height = s.R * 1.2, RadiusX = 5, RadiusY = 5 }
                 : new Ellipse { Width = s.R * 2, Height = s.R * 2 };
-            sh.Fill = DarkBtnFill;
-            sh.Stroke = DefStroke;
+            // shoulder buttons are hidden in the art: dark badges. The rest sit invisibly over the drawn buttons.
+            sh.Fill = s.Rect ? DarkBtnFill : Brushes.Transparent;
+            sh.Stroke = s.Rect ? DefStroke : Brushes.Transparent;
             sh.StrokeThickness = 1.5;
             sh.Cursor = System.Windows.Input.Cursors.Hand;
             sh.Tag = s.T;
@@ -743,11 +919,12 @@ public partial class MainWindow : Window
 
             var tb = new TextBlock
             {
-                Text = ControllerNames.Glyph(s.T, _controllerType),
+                Text = SpotLabel(s),
                 FontWeight = FontWeights.ExtraBold,
                 FontSize = s.R >= 13 ? 11 : 8.5,
                 Foreground = Brushes.White,
-                IsHitTestVisible = false
+                IsHitTestVisible = false,
+                Visibility = s.Rect ? Visibility.Visible : Visibility.Collapsed
             };
             tb.Measure(new Size(100, 100));
             Canvas.SetLeft(tb, s.X - tb.DesiredSize.Width / 2);
@@ -770,6 +947,22 @@ public partial class MainWindow : Window
             BuildCalloutSlot(i, isLeft: false, x: 731, y: y, width: 345);
         }
     }
+
+    static Image PadImage(string file, double x, double y, double w, double h)
+    {
+        var img = new Image
+        {
+            Source = new System.Windows.Media.Imaging.BitmapImage(new Uri($"pack://application:,,,/Pad/{file}")),
+            Width = w, Stretch = Stretch.Uniform, IsHitTestVisible = false
+        };
+        if (!double.IsNaN(h)) img.Height = h;
+        RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+        Canvas.SetLeft(img, x);
+        Canvas.SetTop(img, y);
+        return img;
+    }
+
+    static readonly Brush PressedOverlay = new SolidColorBrush(Color.FromArgb(0x90, 0x3D, 0xDC, 0x97));
 
     void BuildCalloutSlot(int slotIdx, bool isLeft, double x, double y, double width)
     {
@@ -915,9 +1108,9 @@ public partial class MainWindow : Window
 
     CalloutSpec GetCalloutSpec(CalloutRowUI ui)
     {
-        var curId = _cur?.LayoutId ?? GtaLayoutId.Default;
-        var info = Profile.GtaLayouts.FirstOrDefault(x => x.Id == curId) ?? Profile.GtaLayouts[0];
-        var sideList = info.Callouts.Where(c => c.IsLeft == ui.IsLeft).ToArray();
+        // the game's labels for this profile's scheme in the previewed scenario
+        var sideList = Profile.CalloutsFor(_cur?.SchemeId ?? GtaLayoutId.Default, _activeScenarioName)
+            .Where(c => c.IsLeft == ui.IsLeft).ToArray();
         return ui.SlotIndex < sideList.Length ? sideList[ui.SlotIndex] : null;
     }
 
@@ -987,17 +1180,6 @@ public partial class MainWindow : Window
         AddKeyCap("▼", "Down", 590, 370, 46, 40);
         AddKeyCap("▶", "Right", 640, 370, 46, 40);
 
-        var legend = new TextBlock
-        {
-            Text = "Click any key or mouse button to configure Single Tap, Long Hold (◎), or Double-Tap actions.",
-            FontSize = 12,
-            Foreground = (Brush)FindResource("Dim"),
-            Width = 500,
-            TextWrapping = TextWrapping.Wrap
-        };
-        Canvas.SetLeft(legend, 16);
-        Canvas.SetTop(legend, 342);
-        KbCanvas.Children.Add(legend);
 
         var mouseShell = new Border
         {
@@ -1086,25 +1268,95 @@ public partial class MainWindow : Window
         BuildKeyInspector();
     }
 
+    // Which scenario the KEYBOARD & MOUSE tab shows and edits. "All" = the bindings used in every scenario.
+    string _kbScenario = "On Foot";
+
+    static bool IsGlobalScenario(string s) => string.IsNullOrEmpty(s) || s.Equals("All", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The bindings a key has in the selected scenario, the same way the engine picks them: the key's bindings for that
+    /// scenario if it has any (they replace its "All" binding), otherwise its "All" bindings (Inherited = true).
+    /// </summary>
+    (List<Binding> Binds, bool Inherited, List<Binding> Replaced) KbBindsFor(string input)
+    {
+        var forKey = _cur.Bindings.Where(b => InputNames.SameKey(b.Input, input)).ToList();
+        var global = forKey.Where(b => IsGlobalScenario(b.Scenario)).ToList();
+        if (IsGlobalScenario(_kbScenario)) return (global, false, new());
+        var own = forKey.Where(b => string.Equals(b.Scenario, _kbScenario, StringComparison.OrdinalIgnoreCase)).ToList();
+        return own.Count > 0 ? (own, false, global) : (global, true, new());
+    }
+
+    void SetupKbScenarioCombo()
+    {
+        if (KbScenarioCombo == null || KbScenarioCombo.Items.Count > 0) return;
+        foreach (var sc in AllScenarioOptions) KbScenarioCombo.Items.Add(sc == "All" ? "All Scenarios" : sc);
+        KbScenarioCombo.SelectedItem = _kbScenario;
+        UpdateKbScenarioHint();
+        SetKbView(false);
+    }
+
+    void KbScenarioCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (KbScenarioCombo.SelectedItem is not string s) return;
+        _kbScenario = s == "All Scenarios" ? "All" : s;
+        UpdateKbScenarioHint();
+        RefreshKeyboardCaps();
+        BuildKeyInspector();
+    }
+
+    void UpdateKbScenarioHint()
+    {
+        if (KbScenarioHint == null) return;
+        KbScenarioHint.Text = IsGlobalScenario(_kbScenario)
+            ? "Used in every scenario unless that scenario binds the same key."
+            : "Bright = bound here · dim = uses its All Scenarios bind.";
+    }
+
+    // KEYBINDS tab: Keyboard view (scenario picker + inspector + hotkeys) or Table view (every binding)
+    void KbView_Click(object sender, RoutedEventArgs e) => SetKbView((sender as Button)?.Tag as string == "table");
+
+    void SetKbView(bool table)
+    {
+        KbKeyboardView.Visibility = table ? Visibility.Collapsed : Visibility.Visible;
+        KbTableView.Visibility = table ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var el in new FrameworkElement[] { KbScenarioLabel, KbScenarioCombo, KbScenarioHint }) el.Visibility = table ? Visibility.Collapsed : Visibility.Visible;
+        var on = (Brush)FindResource("Accent");
+        KbViewKeyboardBtn.BorderBrush = table ? null : on;
+        KbViewTableBtn.BorderBrush = table ? on : null;
+        KbViewKeyboardBtn.BorderThickness = KbViewTableBtn.BorderThickness = new Thickness(table ? 0 : 2);
+        KbViewTableBtn.BorderThickness = new Thickness(table ? 2 : 0);
+        if (table && ScenarioFilterCombo != null)
+        {
+            // open the table on the scenario picked in the keyboard view
+            string want = IsGlobalScenario(_kbScenario) ? "All" : _kbScenario;
+            if (ScenarioFilterCombo.Items.Contains(want)) ScenarioFilterCombo.SelectedItem = want;
+        }
+    }
+
     void RefreshKeyboardCaps()
     {
         if (_cur == null) return;
         foreach (var cap in _kbCaps)
         {
-            if (cap.Input is "LWin" or "RWin" or "Oemtilde")
+            var role = HotkeyRoleOf(cap.Input);
+            if (role != null)
             {
-                cap.MapText.Text = "LOCK";
+                cap.MapText.Text = HotkeyBadge(role);
                 cap.MapText.Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x57));
                 cap.Box.Background = new SolidColorBrush(Color.FromRgb(0x45, 0x2A, 0x20));
                 cap.Box.BorderBrush = cap.Input == _selKeyInput ? SelStroke : new SolidColorBrush(Color.FromRgb(0xC8, 0x92, 0x2A));
+                cap.Box.BorderThickness = new Thickness(cap.Input == _selKeyInput ? 2.5 : 1.5);
                 continue;
             }
-            var binds = _cur.Bindings.Where(b => string.Equals(b.Input, cap.Input, StringComparison.OrdinalIgnoreCase) && b.Target != PadTarget.None).ToList();
+            var (all, inherited, _) = KbBindsFor(cap.Input);
+            var binds = all.Where(b => b.Target != PadTarget.None).ToList();
             bool has = binds.Count > 0;
+            // bound in this scenario: green; only the All Scenarios binding applies: same text, dimmer
+            var green = inherited ? Color.FromRgb(0x2C, 0x8A, 0x66) : Color.FromRgb(0x3D, 0xDC, 0x97);
             cap.MapText.Text = has ? string.Join("+", binds.Select(b => InputNames.ShortTarget(b.Target, _controllerType))) : "—";
-            cap.MapText.Foreground = has ? new SolidColorBrush(Color.FromRgb(0x3D, 0xDC, 0x97)) : (Brush)FindResource("Dim");
-            cap.Box.Background = has ? MappedCapBg : UnmappedCapBg;
-            cap.Box.BorderBrush = cap.Input == _selKeyInput ? SelStroke : new SolidColorBrush(has ? Color.FromRgb(0x3D, 0xDC, 0x97) : Color.FromRgb(0x55, 0x33, 0x64));
+            cap.MapText.Foreground = has ? new SolidColorBrush(green) : (Brush)FindResource("Dim");
+            cap.Box.Background = has && !inherited ? MappedCapBg : UnmappedCapBg;
+            cap.Box.BorderBrush = cap.Input == _selKeyInput ? SelStroke : new SolidColorBrush(has ? green : Color.FromRgb(0x55, 0x33, 0x64));
             cap.Box.BorderThickness = new Thickness(cap.Input == _selKeyInput ? 2.5 : 1.5);
         }
     }
@@ -1115,16 +1367,29 @@ public partial class MainWindow : Window
         if (_cur == null || string.IsNullOrEmpty(_selKeyInput)) return;
 
         KbSelTitle.Text = InputNames.Pretty(_selKeyInput);
-        if (_selKeyInput is "LWin" or "RWin" or "Oemtilde")
+        var selRole = HotkeyRoleOf(_selKeyInput);
+        if (selRole == "Lock / Unlock")
         {
-            KbSelSub.Text = "Windows Key and Backtick (`) are reserved as the global Lock / Unlock toggle while the virtual controller is running.";
+            KbSelSub.Text = $"{LockKeysText()} reserved as the global Lock / Unlock toggle while the virtual controller is running. Change it in the Hotkeys panel below the keyboard.";
+            return;
+        }
+        if (selRole != null)
+        {
+            string what = selRole == "Stop" ? "Stop hotkey" : selRole + " scenario hotkey";
+            KbSelSub.Text = $"{InputNames.Pretty(_selKeyInput)} is the {what}. Change it in the Hotkeys panel below the keyboard.";
             return;
         }
 
-        var binds = _cur.Bindings.Where(b => string.Equals(b.Input, _selKeyInput, StringComparison.OrdinalIgnoreCase)).ToList();
+        var (binds, inherited, replaced) = KbBindsFor(_selKeyInput);
+        string scName = IsGlobalScenario(_kbScenario) ? "All Scenarios" : _kbScenario;
+        string key = InputNames.Pretty(_selKeyInput);
         KbSelSub.Text = binds.Count == 0
-            ? "No controller output assigned yet. Add one below (you can even bind one action on Single Tap and a different action on Long Hold or Double Tap!):"
-            : $"{binds.Count} controller action(s) bound to {InputNames.Pretty(_selKeyInput)}:";
+            ? $"Nothing bound in {scName} yet. Add one below (you can even bind one action on Single Tap and a different action on Long Hold or Double Tap!):"
+            : inherited
+                ? $"{key} has no {scName} binding, so it uses its All Scenarios binding below (editing it changes every scenario). Add an action to give {key} its own {scName} binding:"
+                : $"{binds.Count} controller action(s) bound to {key} in {scName}:";
+        if (replaced.Count > 0)
+            KbSelSub.Text += $"\n(Replaces the All Scenarios binding {string.Join(" + ", replaced.Select(r => InputNames.ShortTarget(r.Target, _controllerType)))} while in {scName}.)";
 
         foreach (var b in binds)
         {
@@ -1147,7 +1412,7 @@ public partial class MainWindow : Window
 
             var cbTarget = new ComboBox
             {
-                ItemsSource = Enum.GetValues<PadTarget>(),
+                ItemsSource = PadTargets.Bindable,
                 SelectedItem = b.Target,
                 Width = 165,
                 HorizontalAlignment = HorizontalAlignment.Left
@@ -1178,15 +1443,22 @@ public partial class MainWindow : Window
             KbInspectorPanel.Children.Add(card);
         }
 
+        foreach (var issue in BindingCheck.Run(_cur, _selKeyInput))
+            KbInspectorPanel.Children.Add(new TextBlock
+            {
+                Text = (issue.Serious ? "⚠ " : "ℹ ") + issue.Text, TextWrapping = TextWrapping.Wrap, FontSize = 12, Margin = new Thickness(0, 0, 0, 6),
+                Foreground = new SolidColorBrush(issue.Serious ? Color.FromRgb(0xFF, 0xC8, 0x57) : Color.FromRgb(0x9A, 0xA8, 0xC0))
+            });
+
         var addBtn = new Button
         {
-            Content = $"＋ Add Action to {InputNames.Pretty(_selKeyInput)}",
+            Content = $"＋ Add {scName} Action to {key}",
             FontWeight = FontWeights.Bold,
             Margin = new Thickness(0, 4, 0, 0)
         };
         addBtn.Click += (_, _) =>
         {
-            _cur.Bindings.Add(new Binding { Input = _selKeyInput, Target = PadTarget.A });
+            _cur.Bindings.Add(new Binding { Input = _selKeyInput, Target = PadTarget.A, Scenario = IsGlobalScenario(_kbScenario) ? "All" : _kbScenario });
             Changed();
             BuildKeyInspector();
         };
@@ -1194,18 +1466,48 @@ public partial class MainWindow : Window
     }
 
     // ================= Refresh GTA 6 Controller Schematic & Inspector =================
+    static bool IsAllScenario(Binding b) => string.IsNullOrEmpty(b.Scenario) || b.Scenario.Equals("All", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The binds that work in the previewed scenario, by the engine's rule: a key bound in the scenario
+    /// replaces that key's "All Scenarios" bind.</summary>
+    List<Binding> ScenarioBinds()
+    {
+        if (_cur == null) return new();
+        var sc = _activeScenarioName ?? "On Foot";
+        var own = _cur.Bindings.Where(b => !IsAllScenario(b) && b.Scenario.Equals(sc, StringComparison.OrdinalIgnoreCase)).ToList();
+        // by key code like the engine: "Oem3" and "Oemtilde" are the same key
+        var ownKeys = new HashSet<int>(own.Select(b => InputNames.ToCode(b.Input)));
+        return own.Concat(_cur.Bindings.Where(b => IsAllScenario(b) && !ownKeys.Contains(InputNames.ToCode(b.Input)))).ToList();
+    }
+
+    static readonly PadTarget[] LStickDirs = { PadTarget.LStickUp, PadTarget.LStickLeft, PadTarget.LStickDown, PadTarget.LStickRight };
+    static readonly PadTarget[] RStickDirs = { PadTarget.RStickUp, PadTarget.RStickLeft, PadTarget.RStickDown, PadTarget.RStickRight };
+
+    /// <summary>The stick callouts (MOVE / LOOK) stand for all 4 directions of their stick.</summary>
+    static PadTarget[] CalloutTargets(PadTarget t) => t switch
+    {
+        PadTarget.LStickUp => LStickDirs,
+        PadTarget.RStickUp => RStickDirs,
+        _ => new[] { t }
+    };
+
+    bool MouseDrivesCallout(PadTarget t) =>
+        _cur != null && ((t == PadTarget.RStickUp && _cur.Mouse.Stick == MouseStick.Right) ||
+                         (t == PadTarget.LStickUp && _cur.Mouse.Stick == MouseStick.Left));
+
     string GetKeysSummaryForTarget(PadTarget t)
     {
         if (_cur == null) return "—";
-        if (t == PadTarget.LStickUp && _cur.LayoutId != GtaLayoutId.LeftHanded)
-            return "W A S D";
-        if (t == PadTarget.RStickUp && _cur.LayoutId == GtaLayoutId.LeftHanded)
-            return "W A S D";
-        if ((t == PadTarget.RStickUp && _cur.Mouse.Stick == MouseStick.Right) ||
-            (t == PadTarget.LStickUp && _cur.Mouse.Stick == MouseStick.Left))
-            return "Mouse";
+        var binds = ScenarioBinds();
+        var targets = CalloutTargets(t);
+        if (targets.Length == 4)
+        {
+            var dirKeys = targets.Select(d => binds.FirstOrDefault(b => b.Target == d)?.Input).ToArray();
+            if (dirKeys.SequenceEqual(new[] { "W", "A", "S", "D" })) return "W A S D";
+            if (MouseDrivesCallout(t)) return "Mouse";
+        }
 
-        var keys = _cur.Bindings.Where(b => b.Target == t).Select(b =>
+        var keys = binds.Where(b => targets.Contains(b.Target)).Select(b =>
         {
             string k = InputNames.Pretty(b.Input);
             return b.Activator switch
@@ -1215,12 +1517,23 @@ public partial class MainWindow : Window
                 KeyActivator.DoubleTap => $"{k}(2x)",
                 _ => k
             };
-        }).ToList();
+        }).Distinct().ToList();
         return keys.Count == 0 ? "—" : string.Join(" / ", keys.Take(3));
+    }
+
+    /// <summary>A callout's labels are the game's own for the scheme + scenario (see Profile.CalloutsFor). The row is dimmed
+    /// when nothing is bound to that button in this scenario.</summary>
+    (string Tap, string Hold, bool Unbound) CalloutLabels(CalloutSpec spec)
+    {
+        var targets = CalloutTargets(spec.Target);
+        bool bound = ScenarioBinds().Any(b => targets.Contains(b.Target)) || (targets.Length == 4 && MouseDrivesCallout(spec.Target));
+        return (spec.TapLabel, spec.HoldLabel, !bound);
     }
 
     void RefreshPadLabels()
     {
+        // Xbox <-> PlayStation (button or profile switch): redraw the controller in the other shape
+        if (_padBuiltFor != null && _padBuiltFor != _controllerType) BuildPad();
         UpdateSchemeHeader();
 
         if (_schematicHeaderText != null)
@@ -1232,9 +1545,9 @@ public partial class MainWindow : Window
 
         foreach (var (t, tb) in _spotTexts)
         {
-            tb.Text = ControllerNames.Glyph(t, _controllerType);
+            var s = CurSpots.FirstOrDefault(x => x.T == t);
+            tb.Text = s != null ? SpotLabel(s) : ControllerNames.Glyph(t, _controllerType);
             tb.Measure(new Size(100, 100));
-            var s = Spots.FirstOrDefault(x => x.T == t);
             if (s != null) Canvas.SetLeft(tb, s.X - tb.DesiredSize.Width / 2);
         }
 
@@ -1242,15 +1555,28 @@ public partial class MainWindow : Window
         foreach (var ui in _calloutRows)
         {
             var spec = GetCalloutSpec(ui);
+            // scenarios use fewer buttons than On Foot (Melee has 8): hide the spare rows
+            ui.RowBorder.Visibility = spec == null ? Visibility.Collapsed : Visibility.Visible;
             if (spec == null) continue;
 
-            ui.GlyphText.Text = ControllerNames.Glyph(spec.Target, _controllerType);
+            // long PS names (SHARE / OPT) don't fit the round callout badge: use the button's icon
+            var badge = ControllerNames.Glyph(spec.Target, _controllerType);
+            if (badge.Length > 3) badge = CurSpots.FirstOrDefault(x => x.T == spec.Target)?.Text ?? badge;
+            ui.GlyphText.Text = badge;
             bool showHoldRing = false;
             string label;
+            var (tapLabel, holdLabel, unbound) = CalloutLabels(spec);
+            spec = spec with { TapLabel = tapLabel, HoldLabel = holdLabel };
+            ui.RowBorder.Opacity = unbound ? 0.45 : 1.0;
 
             if (spec.HoldLabel == null)
             {
                 label = spec.TapLabel;
+            }
+            else if (spec.TapLabel == null)
+            {
+                label = $"◎ {spec.HoldLabel}"; // hold-only (e.g. Partner Menu)
+                showHoldRing = true;
             }
             else
             {
@@ -1279,7 +1605,7 @@ public partial class MainWindow : Window
 
         foreach (var (t, sh) in _shapes)
         {
-            sh.Stroke = t == _sel ? SelStroke : DefStroke;
+            sh.Stroke = t == _sel ? SelStroke : sh is Rectangle ? DefStroke : Brushes.Transparent;
             sh.StrokeThickness = t == _sel ? 2.8 : 1.5;
         }
 
@@ -1290,17 +1616,16 @@ public partial class MainWindow : Window
         AddKeyBtn.IsEnabled = _sel != PadTarget.None && _cur != null;
         if (_sel == PadTarget.None || _cur == null) return;
 
-        var curId = _cur.LayoutId == GtaLayoutId.Custom ? GtaLayoutId.Default : _cur.LayoutId;
-        var schemeInfo = Profile.GtaLayouts.FirstOrDefault(x => x.Id == curId) ?? Profile.GtaLayouts[0];
-        var matchSpec = schemeInfo.Callouts.FirstOrDefault(c => c.Target == _sel);
+        var curId = _cur.SchemeId;
+        var matchSpec = Profile.CalloutsFor(curId, _activeScenarioName).FirstOrDefault(c => c.Target == _sel);
         var glyph = ControllerNames.Glyph(_sel, _controllerType);
 
         SelName.Text = matchSpec != null
-            ? ControllerNames.FormatLabel(matchSpec.HoldLabel != null ? $"{matchSpec.TapLabel}  /  ◎ {matchSpec.HoldLabel}  [{glyph}]" : $"{matchSpec.TapLabel}  [{glyph}]", _controllerType)
+            ? ControllerNames.FormatLabel(matchSpec.HoldLabel != null ? (matchSpec.TapLabel == null ? $"◎ {matchSpec.HoldLabel}  [{glyph}]" : $"{matchSpec.TapLabel}  /  ◎ {matchSpec.HoldLabel}  [{glyph}]") : $"{matchSpec.TapLabel}  [{glyph}]", _controllerType)
             : $"Controller: {ControllerNames.ButtonName(_sel, _controllerType)}";
 
         var matching = _cur.Bindings.Where(b => b.Target == _sel).ToList();
-        SelSub.Text = matchSpec?.HoldLabel != null
+        SelSub.Text = matchSpec?.HoldLabel != null && matchSpec.TapLabel != null
             ? ControllerNames.FormatLabel($"Tap key = {matchSpec.TapLabel}  ·  Hold key = {matchSpec.HoldLabel} (or bind a dedicated Double-Tap / Long-Hold key below):", _controllerType)
             : $"{matching.Count} keyboard/mouse binding(s) assigned:";
 
@@ -1389,7 +1714,7 @@ public partial class MainWindow : Window
 
     static readonly string[] AllScenarioOptions =
     {
-        "All", "On Foot", "Land / Water Vehicles", "Melee", "Aiming", "Aircraft", "Bicycle"
+        "All", "On Foot", "Land / Water Vehicles", "Melee", "Aiming", "Aircraft", "Bicycle", "Swimming", "Parachute"
     };
 
     // ================= Tab 4: All Bindings Grid =================
@@ -1398,7 +1723,7 @@ public partial class MainWindow : Window
         if (ScenarioFilterCombo != null)
         {
             ScenarioFilterCombo.Items.Clear();
-            ScenarioFilterCombo.Items.Add("All Scenarios");
+            ScenarioFilterCombo.Items.Add("Every binding");
             foreach (var sc in AllScenarioOptions) ScenarioFilterCombo.Items.Add(sc);
             ScenarioFilterCombo.SelectedIndex = 0;
         }
@@ -1419,7 +1744,7 @@ public partial class MainWindow : Window
         });
         Grid.Columns.Add(new DataGridComboBoxColumn
         {
-            Header = "Controller Button", Width = 145, ItemsSource = Enum.GetValues<PadTarget>(),
+            Header = "Controller Button", Width = 145, ItemsSource = PadTargets.Bindable,
             SelectedItemBinding = new WBinding("Target") { UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged }
         });
         Grid.Columns.Add(new DataGridComboBoxColumn
@@ -1450,10 +1775,12 @@ public partial class MainWindow : Window
     {
         if (_cur == null) return;
         string q = FilterBox?.Text.Trim() ?? "";
-        string scFilter = ScenarioFilterCombo?.SelectedItem as string ?? "All Scenarios";
+        string scFilter = ScenarioFilterCombo?.SelectedItem as string ?? "Every binding";
 
         IEnumerable<Binding> list = _cur.Bindings;
-        if (scFilter != "All Scenarios" && scFilter != "All")
+        if (scFilter == "All")
+            list = list.Where(b => IsGlobalScenario(b.Scenario));
+        else if (scFilter != "Every binding")
         {
             list = list.Where(b =>
                 string.IsNullOrEmpty(b.Scenario) ||
@@ -1496,7 +1823,7 @@ public partial class MainWindow : Window
         if (_cur == null) return;
         FilterBox.Text = "";
         string sc = ScenarioFilterCombo?.SelectedItem as string ?? _activeScenarioName;
-        if (sc == "All Scenarios") sc = _activeScenarioName;
+        if (sc == "Every binding") sc = _activeScenarioName;
         var b = new Binding { Input = "", Target = PadTarget.A, Scenario = sc };
         _cur.Bindings.Add(b);
         ApplyBindingsFilter();
@@ -1513,6 +1840,138 @@ public partial class MainWindow : Window
     }
 
     // ================= Tab 2 & Tab 5: Controller/Mouse & Updates Panels =================
+    // ================= Hotkeys panel (KEYBOARD & MOUSE tab) =================
+    string _hkMsg = "";
+
+
+    void HkApply()
+    {
+        var s = AppSettings.Instance;
+        s.Save();
+        _engine.ReloadHotkeys();
+        BuildHotkeysPanel();
+
+        RefreshFooter();
+        RefreshKeyboardCaps();
+        BuildKeyInspector();
+    }
+
+    void BuildHotkeysPanel()
+    {
+        if (HotkeysPanel == null) return;
+        var s = AppSettings.Instance;
+        var root = new StackPanel();
+        root.Children.Add(new TextBlock { Text = "HOTKEYS  (work in every scenario)", Foreground = (Brush)FindResource("Accent"), FontWeight = FontWeights.Bold, FontSize = 11, Margin = new Thickness(0, 0, 0, 4) });
+
+        var wrap = new WrapPanel();
+        root.Children.Add(wrap);
+
+        var clashes = new List<string>();
+        void AddItem(string label, bool isStop, bool isLock, Func<string> get, Action<string> set, bool allowMouse = false, string tip = null)
+        {
+            var k = get();
+            var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 14, 4) };
+            item.Children.Add(new TextBlock { Text = label, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) });
+            string text = isLock ? LockButtonText()
+                : !IsKeySet(k) ? "None"
+                : (isStop && s.StopRequiresCtrlAlt ? "Ctrl + Alt + " : "") + HkName(k);
+            var keyBtn = new Button { Content = text, MinWidth = 64, FontSize = 11, Padding = new Thickness(6, 1, 6, 1), Margin = new Thickness(0, 0, 3, 0) };
+            if (tip != null) { item.ToolTip = tip; }
+            var clr = new Button { Content = "✕", FontSize = 10.5, Padding = new Thickness(5, 1, 5, 1), ToolTip = "Clear (disable this hotkey)" };
+            keyBtn.Click += (_, _) =>
+            {
+                keyBtn.Content = allowMouse ? "Press a key or mouse button… (Esc = cancel)" : "Press a key… (Esc = cancel)";
+                _engine.Capture = name => Dispatcher.BeginInvoke(() =>
+                {
+                    if (name == "Escape") { _hkMsg = ""; BuildHotkeysPanel(); return; }
+                    int code = InputNames.ToCode(name);
+                    if (allowMouse ? (code <= 3 || code >= 0x1000) : (code <= 6 || code >= 0x1000))
+                    {
+                        _hkMsg = "Mouse buttons and wheel can't be used as hotkeys — pick a keyboard key.";
+                        BuildHotkeysPanel();
+                        return;
+                    }
+                    _hkMsg = "";
+                    set(name);
+                    if (isLock) s.LockAlsoWindowsKey = false;
+                    HkApply();
+                });
+            };
+            clr.Click += (_, _) =>
+            {
+                _engine.Capture = null;
+                _hkMsg = "";
+                set("");
+                if (isLock) s.LockAlsoWindowsKey = false;
+                HkApply();
+            };
+            item.Children.Add(keyBtn);
+            item.Children.Add(clr);
+            wrap.Children.Add(item);
+
+            bool bound = _cur != null && _cur.Bindings.Any(b => b.Target != PadTarget.None && (
+                (IsKeySet(k) && InputNames.SameKey(b.Input, k)) ||
+                (isLock && IsWinKeyName(b.Input) && (s.LockAlsoWindowsKey || IsWinKeyName(k)))));
+            if (bound) clashes.Add(label);
+        }
+        AddItem("On Foot", false, false, () => s.HotkeyOnFoot, v => s.HotkeyOnFoot = v);
+        AddItem("Vehicles", false, false, () => s.HotkeyVehicles, v => s.HotkeyVehicles = v);
+        AddItem("Melee", false, false, () => s.HotkeyMelee, v => s.HotkeyMelee = v);
+        AddItem("Aiming", false, false, () => s.HotkeyAiming, v => s.HotkeyAiming = v);
+        AddItem("Bicycle", false, false, () => s.HotkeyBicycle, v => s.HotkeyBicycle = v);
+        AddItem("Aircraft", false, false, () => s.HotkeyAircraft, v => s.HotkeyAircraft = v);
+        AddItem("Lock / Unlock", false, true, () => s.HotkeyLock, v => s.HotkeyLock = v);
+        AddItem("Stop", true, false, () => s.HotkeyStop, v => s.HotkeyStop = v);
+        AddItem("Stick hold", false, false, () => s.HotkeyStickHold, v => s.HotkeyStickHold = v, allowMouse: true,
+            tip: "While held, the mouse moves the stick like your thumb and it stays there instead of springing back to centre.\n" +
+                 "Hotwiring: hold it and move the mouse down. Key cloner: hold it and move the mouse in circles.");
+        if (s.WeaponWheelKeys)
+        {
+            string[] slotNames = { "top", "top-right", "right", "bottom-right", "bottom", "bottom-left", "left", "top-left" };
+            for (int i = 0; i < 8; i++)
+            {
+                int slot = i;
+                AddItem($"Wheel slot {slot + 1}", false, false,
+                    () => { var k = s.WeaponWheelSlotKeys ?? AppSettings.DefaultWheelKeys(); return slot < k.Length ? k[slot] : ""; },
+                    v =>
+                    {
+                        var k = (s.WeaponWheelSlotKeys ?? AppSettings.DefaultWheelKeys()).ToArray();
+                        if (k.Length < 8) Array.Resize(ref k, 8);
+                        k[slot] = v; s.WeaponWheelSlotKeys = k;
+                    },
+                    tip: $"Picks the {slotNames[slot]} slot of the Loadout (weapon) wheel.");
+            }
+        }
+
+        string warn = _hkMsg;
+        if (string.IsNullOrEmpty(warn) && clashes.Count > 0)
+            warn = $"{string.Join(", ", clashes)}: also bound in this profile — the hotkey takes priority.";
+        if (!string.IsNullOrEmpty(warn))
+            root.Children.Add(new TextBlock { Text = warn, FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0xC8, 0x57)), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 3) });
+
+        var bottom = new WrapPanel();
+        var stopChk = new CheckBox { Content = "Stop key requires Ctrl + Alt", IsChecked = s.StopRequiresCtrlAlt, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+        stopChk.Click += (_, _) => { s.StopRequiresCtrlAlt = stopChk.IsChecked == true; HkApply(); };
+        var reset = new Button { Content = "Reset hotkeys to defaults", FontSize = 11, Padding = new Thickness(8, 1, 8, 1), Margin = new Thickness(0, 0, 14, 0) };
+        reset.Click += (_, _) => { _engine.Capture = null; _hkMsg = ""; s.ResetHotkeys(); HkApply(); };
+        var wheelChk = new CheckBox
+        {
+            Content = "Weapon wheel slot keys", IsChecked = s.WeaponWheelKeys, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0),
+            ToolTip = "Keys that pick a Loadout wheel slot (1-8 by default; change them in the Wheel slot boxes): slot 1 = top, then clockwise.\n" +
+                      "The wheel button (LB, or RB in the Left-Handed layout) is held while the look stick points at the slot, then released."
+        };
+        wheelChk.Click += (_, _) => { s.WeaponWheelKeys = wheelChk.IsChecked == true; HkApply(); };
+        bottom.Children.Add(stopChk);
+        bottom.Children.Add(wheelChk);
+        bottom.Children.Add(reset);
+        bottom.Children.Add(new TextBlock { Text = "Ctrl + Alt + Delete always stops the pad.", FontSize = 11, Foreground = (Brush)FindResource("Dim"), VerticalAlignment = VerticalAlignment.Center });
+        root.Children.Add(bottom);
+
+        HotkeysPanel.Child = root;
+    }
+
+    string _settingsCat = "Aiming";
+
     void BuildSettings()
     {
         var sp = SettingsPanel;
@@ -1520,6 +1979,17 @@ public partial class MainWindow : Window
         UpdatesPanel.Children.Clear();
         if (_cur == null) return;
         var p = _cur;
+
+        var cards = new List<(string Cat, Border Box)>();
+        static string CatOf(string t) => t switch
+        {
+            "MOUSE AIMING" => "Aiming",
+            "GAME WINDOW" or "AUTOMATIC SCENARIO SWITCHING" => "Game",
+            "BUTTON PROMPT OVERLAY" or "LABEL LOOK" => "Overlay",
+            "XBOX STREAM PICTURE" => "Stream",
+            "SETUP" or "BINDING CHECK" => "Tools",
+            _ => t.StartsWith("DRIVING") || t == "GUN FEEL" ? "Feel" : "Other"
+        };
 
         Border Card(StackPanel host, string title, out StackPanel body)
         {
@@ -1540,210 +2010,158 @@ public partial class MainWindow : Window
                 Foreground = (Brush)FindResource("Accent"), Margin = new Thickness(0, 0, 0, 10)
             });
             host.Children.Add(b);
+            if (host == sp) cards.Add((CatOf(title), b));
             return b;
         }
 
-        // Mouse → Analog Look Stick Card
-        Card(sp, "MOUSE → ANALOG LOOK STICK SETTINGS", out var c2);
-        c2.Children.Add(new TextBlock { Text = "Mouse Movement Drives Stick (Right Stick for Default/Classic, Left Stick for Left-Handed)", FontSize = 12, Foreground = (Brush)FindResource("Dim") });
+        TextBlock Label(string text, double top = 0) => new()
+        {
+            Text = text, FontSize = 12, Foreground = (Brush)FindResource("Dim"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, top, 0, 4)
+        };
+
+        // Mouse aiming (this profile)
+        Card(sp, "MOUSE AIMING", out var c2);
+        c2.Children.Add(Label("Stick the mouse moves (Right for most layouts, Left for Left-Handed)"));
         var st = new ComboBox
         {
             ItemsSource = Enum.GetValues<MouseStick>(), SelectedItem = p.Mouse.Stick,
-            Width = 180, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 4, 0, 8)
+            Width = 180, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8)
         };
         st.SelectionChanged += (_, _) => { p.Mouse.Stick = (MouseStick)st.SelectedItem; Changed(); };
         c2.Children.Add(st);
 
-        AddSlider(c2, "Horizontal Look Sensitivity (X)", 1, 60, p.Mouse.SensitivityX, v => p.Mouse.SensitivityX = v);
-        AddSlider(c2, "Vertical Look Sensitivity (Y)", 1, 60, p.Mouse.SensitivityY, v => p.Mouse.SensitivityY = v);
-        AddSlider(c2, "Anti-Deadzone % (Initial Stick Deflection — overcomes GTA 6 stick deadzone)", 0, 60, p.Mouse.AntiDeadzone, v => p.Mouse.AntiDeadzone = v);
-        AddSlider(c2, "Aim Response Curve (1.0 = Linear, <1 = Faster Start, >1 = Precision Aim)", 0.3, 3.0, p.Mouse.Curve, v => p.Mouse.Curve = v);
-        AddSlider(c2, "Mouse Smoothing Window (ms)", 0, 60, p.Mouse.SmoothingMs, v => p.Mouse.SmoothingMs = v);
-        AddCheck(c2, "Invert Vertical Look (Y-Axis)", p.Mouse.InvertY, v => p.Mouse.InvertY = v);
-
-        // Lock & Process Rules Card
-        Card(sp, "WINDOWS KEY LOCK & TARGET GAME PROCESSES", out var c1);
-        c1.Children.Add(new TextBlock { Text = "Windows Key Lock / Unlock Behavior", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 0, 0, 4) });
-        var um = new ComboBox
+        AddSliderStep(c2, "Horizontal sensitivity", 1, 60, p.Mouse.SensitivityX, v => p.Mouse.SensitivityX = v, 0.1);
+        AddSliderStep(c2, "Vertical sensitivity", 1, 60, p.Mouse.SensitivityY, v => p.Mouse.SensitivityY = v, 0.1);
+        Action redrawCurve = null;
+        AddSlider(c2, "Anti-deadzone % — skips the game's stick deadzone (0 if GTA's deadzone is 0; lower it if small moves overshoot)", 0, 60, p.Mouse.AntiDeadzone, v => { p.Mouse.AntiDeadzone = v; redrawCurve?.Invoke(); });
+        AddSliderStep(c2, "Response curve — 1 = linear, below 1 = faster start, above 1 = finer small moves", 0.3, 3.0, p.Mouse.Curve, v => { p.Mouse.Curve = v; redrawCurve?.Invoke(); }, 0.05);
+        var curveCv = new Canvas { Width = 200, Height = 100, Background = new SolidColorBrush(Color.FromRgb(0x14, 0x0A, 0x1A)) };
+        redrawCurve = () =>
         {
-            ItemsSource = new[] { "Toggle Mode — Tap [Windows Key] or [`] to Lock / Unlock", "Hold Mode — Hold [Windows Key] or [`] to temporarily Unlock" },
-            SelectedIndex = (int)p.UnlockMode, Width = 380, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8)
-        };
-        um.SelectionChanged += (_, _) => p.UnlockMode = (UnlockMode)um.SelectedIndex;
-        c1.Children.Add(um);
-
-        AddCheck(c1, "Block unmapped keyboard keys from reaching the game while locked", p.BlockUnmappedKeys, v => p.BlockUnmappedKeys = v);
-        AddCheck(c1, "Auto-pause remapping when none of the target processes below is focused", p.OnlyWhenProcessFocused, v => p.OnlyWhenProcessFocused = v);
-
-        // Monitor Lock Selector (multi-monitor & DPI-aware physical pixel centering)
-        c1.Children.Add(new TextBlock
-        {
-            Text = "Mouse Lock Monitor (which display the hidden cursor locks onto)",
-            FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 10, 0, 4)
-        });
-        var monCombo = new ComboBox { Width = 380, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 8) };
-        var monItems = new List<string> { "Auto — Active Monitor (wherever your game / cursor is)" };
-        try
-        {
-            var screens = System.Windows.Forms.Screen.AllScreens;
-            for (int i = 0; i < screens.Length; i++)
+            curveCv.Children.Clear();
+            curveCv.Children.Add(new System.Windows.Shapes.Line { X1 = 0, Y1 = 100, X2 = 200, Y2 = 0, Stroke = new SolidColorBrush(Color.FromRgb(0x55, 0x33, 0x64)), StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 3, 3 } });
+            double ad = Math.Clamp(p.Mouse.AntiDeadzone, 0, 95) / 100.0, cu = Math.Max(0.1, p.Mouse.Curve);
+            var pl = new System.Windows.Shapes.Polyline { Stroke = new SolidColorBrush(Color.FromRgb(0xF6, 0x87, 0xB3)), StrokeThickness = 2 };
+            for (int i = 0; i <= 100; i++)
             {
-                var sc = screens[i];
-                string prim = sc.Primary ? " (Primary)" : "";
-                monItems.Add($"Monitor {i + 1} — {sc.Bounds.Width}×{sc.Bounds.Height}{prim}");
+                double x = i / 100.0, u = Math.Pow(x, cu), o = x < 0.003 ? 0 : Math.Min(1, ad + (1 - ad) * Math.Min(1, u));
+                pl.Points.Add(new Point(x * 200, 100 - o * 100));
             }
+            curveCv.Children.Add(pl);
+        };
+        redrawCurve();
+        c2.Children.Add(new TextBlock { Text = "Curve preview: mouse speed (across) to stick output (up). Dashed = straight 1:1.", FontSize = 11.5, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 4, 0, 2) });
+        c2.Children.Add(new Border { BorderBrush = new SolidColorBrush(Color.FromRgb(0x5A, 0x33, 0x66)), BorderThickness = new Thickness(1), HorizontalAlignment = HorizontalAlignment.Left, Child = curveCv });
+        AddSlider(c2, "Smoothing (ms) — lower = snappier, higher = smoother", 0, 60, p.Mouse.SmoothingMs, v => p.Mouse.SmoothingMs = v);
+        AddSlider(c2, "Flick carry (ms) — fast flicks keep turning until the camera catches up (0 = off)", 0, 500, p.Mouse.FlickCarryMs, v => p.Mouse.FlickCarryMs = v);
+        AddCheck(c2, "Invert vertical look", p.Mouse.InvertY, v => p.Mouse.InvertY = v);
+
+
+        // Driving feel (all profiles)
+        Card(sp, "DRIVING FEEL (cars, bikes, boats)", out var cd);
+        var gs = AppSettings.Instance;
+        var gsSave = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        gsSave.Tick += (_, _) => { gsSave.Stop(); gs.Save(); };
+        void GsSet(Action a) { a(); gsSave.Stop(); gsSave.Start(); }
+        cd.Children.Add(Label("Makes keyboard driving feel analogue. 0 = off (keys act instantly, as before). Only applies in the Land / Water Vehicles scenario.", 4));
+        AddSliderStep(cd, "Steering ramp (ms from straight to full lock)", 0, 1000, gs.SteerRampMs, v => GsSet(() => gs.SteerRampMs = v), 10);
+        AddSliderStep(cd, "Steering auto-centre (ms to ease back to straight when no steering key is held)", 0, 1000, gs.SteerCenterMs, v => GsSet(() => gs.SteerCenterMs = v), 10);
+        AddSliderStep(cd, "Gas ramp (ms from 0 to full throttle)", 0, 1500, gs.ThrottleRampMs, v => GsSet(() => gs.ThrottleRampMs = v), 10);
+        AddCheck(cd, "Automatic turn signals while steering", gs.AutoTurnSignals, v => GsSet(() => gs.AutoTurnSignals = v));
+        AddSliderStep(cd, "Tap length (ms) - how long a 'tap' binding presses the controller button (handbrake taps, short drifts)", 20, 600, gs.TapPulseMs, v => GsSet(() => gs.TapPulseMs = v), 5);
+
+        Card(sp, "GUN FEEL", out var cg);
+        cg.Children.Add(Label("Recoil compensation pulls the look stick down a little while you fire (right trigger held), in the Aiming and On Foot scenarios. 0 = off. Start around 5-10 and adjust to the gun you use most.", 4));
+        AddSliderStep(cg, "Recoil compensation (% of full stick)", 0, 40, gs.RecoilPull, v => GsSet(() => gs.RecoilPull = v), 1);
+
+        Card(sp, "SETUP", out var cq);
+        var qsBtn = new Button { Content = "Run quick setup again…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 3, 10, 3) };
+        qsBtn.Click += (_, _) => ShowQuickSetup();
+        cq.Children.Add(qsBtn);
+
+        // Binding check
+        Card(sp, "BINDING CHECK", out var cb2);
+        cb2.Children.Add(Label("Looks for bindings that fight each other: a key doing two things at once, two keys on one action, or a key taken by a hotkey. The key panel on the KEYBINDS tab also shows warnings for the key you select.", 4));
+        var chkOut = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Brushes.White, FontSize = 12, Margin = new Thickness(0, 6, 0, 0) };
+        var chkBtn = new Button { Content = "Check this profile's bindings", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 3, 10, 3) };
+        chkBtn.Click += (_, _) =>
+        {
+            var found = BindingCheck.Run(_cur);
+            chkOut.Text = found.Count == 0 ? "✔ No conflicts found." : string.Join(Environment.NewLine, found.OrderByDescending(i => i.Serious).Select(i => (i.Serious ? "⚠ " : "ℹ ") + i.Text));
+        };
+        cb2.Children.Add(chkBtn);
+        cb2.Children.Add(chkOut);
+
+        // Game window, automatic scenario switching, button prompt overlay
+        BuildPictureCards(title => { Card(sp, title, out var body); return body; }, AddCheck, AddSlider);
+
+        // Category bar: one group of cards at a time instead of one very long page
+        {
+            var cats = new[] { ("Aiming", "Mouse aiming"), ("Feel", "Driving & guns"), ("Game", "Game window"), ("Overlay", "Button labels"), ("Stream", "Stream picture"), ("Tools", "Tools") };
+            var bar = new WrapPanel { Margin = new Thickness(0, 0, 0, 14) };
+            var btns = new List<(string Cat, System.Windows.Controls.Primitives.ToggleButton B)>();
+            void Show(string cat)
+            {
+                _settingsCat = cat;
+                foreach (var c in cards) c.Box.Visibility = c.Cat == cat ? Visibility.Visible : Visibility.Collapsed;
+                foreach (var b in btns) b.B.IsChecked = b.Cat == cat;
+            }
+            foreach (var (k, name) in cats)
+            {
+                var tb = new System.Windows.Controls.Primitives.ToggleButton { Content = name, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 6), FontWeight = FontWeights.SemiBold };
+                var key = k;
+                tb.Click += (_, _) => Show(key);
+                btns.Add((k, tb)); bar.Children.Add(tb);
+            }
+            sp.Children.Insert(0, bar);
+            Show(cats.Any(c => c.Item1 == _settingsCat) ? _settingsCat : "Aiming");
         }
-        catch { }
-        monCombo.ItemsSource = monItems;
-        int curMonIdx = AppSettings.Instance.LockMonitorIndex;
-        monCombo.SelectedIndex = (curMonIdx >= 0 && curMonIdx + 1 < monItems.Count) ? curMonIdx + 1 : 0;
-        monCombo.SelectionChanged += (_, _) =>
-        {
-            AppSettings.Instance.LockMonitorIndex = monCombo.SelectedIndex - 1;
-            AppSettings.Instance.Save();
-        };
-        c1.Children.Add(monCombo);
 
-        // Scenario Auto-Switching Options
-        c1.Children.Add(new TextBlock
-        {
-            Text = "Scenario Switching (F1 = On Foot · F2 = Vehicles · F3 = Melee · F4 = Aiming)",
-            FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 6, 0, 4)
-        });
-        AddCheck(c1, "Auto-toggle On Foot ↔ Vehicles when pressing [F] (Enter / Exit Vehicle)", AppSettings.Instance.AutoSwitchVehicleOnF, v =>
-        {
-            AppSettings.Instance.AutoSwitchVehicleOnF = v;
-            AppSettings.Instance.Save();
-        });
-        AddCheck(c1, "Auto-switch to Aiming scenario while holding Right-Click (On Foot only)", AppSettings.Instance.AutoSwitchAimOnRightClick, v =>
-        {
-            AppSettings.Instance.AutoSwitchAimOnRightClick = v;
-            AppSettings.Instance.Save();
-        });
-
-        var procHdr = new DockPanel { Margin = new Thickness(0, 8, 0, 4) };
-        var runningCombo = new ComboBox { Width = 220, HorizontalAlignment = HorizontalAlignment.Right };
-        void RefreshRunningProcs()
-        {
-            var names = new List<string>();
-            try
-            {
-                var procs = Process.GetProcesses();
-                foreach (var pr in procs)
-                {
-                    try
-                    {
-                        if (pr.MainWindowHandle != IntPtr.Zero && !string.IsNullOrEmpty(pr.ProcessName))
-                        {
-                            names.Add(pr.ProcessName + ".exe");
-                        }
-                    }
-                    catch
-                    {
-                        // Some protected processes (anticheats like EAC/Vanguard, system svchost/csrss)
-                        // throw Win32Exception (Access Denied) or InvalidOperationException (Process Exited)
-                        // when accessing MainWindowHandle. Safely ignore them.
-                    }
-                    finally
-                    {
-                        try { pr.Dispose(); } catch { }
-                    }
-                }
-            }
-            catch
-            {
-                // Fallback if process enumeration as a whole fails
-            }
-
-            var distinctNames = names
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(x => x)
-                .ToList();
-
-            distinctNames.Insert(0, "+ Add running app...");
-            runningCombo.ItemsSource = distinctNames;
-            runningCombo.SelectedIndex = 0;
-        }
-        RefreshRunningProcs();
-        runningCombo.DropDownOpened += (_, _) => RefreshRunningProcs();
-        DockPanel.SetDock(runningCombo, Dock.Right);
-        procHdr.Children.Add(runningCombo);
-        procHdr.Children.Add(new TextBlock
-        {
-            Text = "Target Game Processes (one .exe per line)",
-            FontSize = 12, Foreground = (Brush)FindResource("Dim"), VerticalAlignment = VerticalAlignment.Center
-        });
-        c1.Children.Add(procHdr);
-
-        var procs = new TextBox
-        {
-            Text = string.Join(Environment.NewLine, p.Processes),
-            AcceptsReturn = true, Height = 85, Margin = new Thickness(0, 2, 0, 4),
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-        };
-        procs.TextChanged += (_, _) => p.Processes = procs.Text.Split('\n').Select(x => x.Trim()).Where(x => x != "").ToList();
-        runningCombo.SelectionChanged += (_, _) =>
-        {
-            if (runningCombo.SelectedIndex > 0 && runningCombo.SelectedItem is string exe)
-            {
-                if (!p.Processes.Contains(exe, StringComparer.OrdinalIgnoreCase))
-                {
-                    p.Processes.Add(exe);
-                    procs.Text = string.Join(Environment.NewLine, p.Processes);
-                }
-                runningCombo.SelectedIndex = 0;
-            }
-        };
-        c1.Children.Add(procs);
-
-        // Updates & Driver Card in Tab 5
-        Card(UpdatesPanel, "GITHUB AUTO-UPDATER & VIGEMBUS DRIVER", out var c3);
+        // Updates & driver (PROFILES & UPDATES tab)
+        Card(UpdatesPanel, "UPDATES & DRIVER", out var c3);
         c3.Children.Add(new TextBlock
         {
-            Text = $"Installed Version: {Updater.CurrentVersionString}   ·   ViGEmBus Driver: {(DriverHelper.IsViGEmInstalled() ? "Installed ✓" : "Not Installed")}",
+            Text = $"Version {Updater.CurrentVersionString}   ·   ViGEmBus driver: {(DriverHelper.IsViGEmInstalled() ? "installed ✓" : "not installed")}",
             Foreground = Brushes.White,
             FontWeight = FontWeights.Bold,
             Margin = new Thickness(0, 0, 0, 10)
         });
-        AddCheck(c3, "Automatically check GitHub for new updates every time re-B.U.N.S opens", AppSettings.Instance.AutoCheckUpdates, v =>
+        AddCheck(c3, "Check for updates when re-B.U.N.S opens", AppSettings.Instance.AutoCheckUpdates, v =>
         {
             AppSettings.Instance.AutoCheckUpdates = v;
             AppSettings.Instance.Save();
         });
-        var showWizardBtn = new Button
-        {
-            Content = "🎮  Open 4-Preset Selector Wizard (1/4 ★ re-B.U.N.S · 2/4 Default · 3/4 Classic · 4/4 Left-Handed)",
-            HorizontalAlignment = HorizontalAlignment.Left,
-            Padding = new Thickness(14, 7, 14, 7),
-            Margin = new Thickness(0, 6, 0, 6)
-        };
-        showWizardBtn.Click += (_, _) => ShowLayoutPickerDialog();
-        c3.Children.Add(showWizardBtn);
-        c3.Children.Add(new TextBlock { Text = "GitHub Repository (owner/repo)", FontSize = 12, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 8, 0, 2) });
-        var repoBox = new TextBox { Text = AppSettings.Instance.GitHubRepo, Width = 340, HorizontalAlignment = HorizontalAlignment.Left };
-        repoBox.LostFocus += (_, _) => { AppSettings.Instance.GitHubRepo = repoBox.Text.Trim(); AppSettings.Instance.Save(); };
-        c3.Children.Add(repoBox);
-
-        c3.Children.Add(new TextBlock
-        {
-            Text = "Optional GitHub Token (only needed on other PCs while repository is Private; uses gh/git auth automatically on this PC)",
-            FontSize = 11.5,
-            Foreground = (Brush)FindResource("Dim"),
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 8, 0, 2)
-        });
-        var tokBox = new TextBox { Text = AppSettings.Instance.GitHubToken, Width = 440, HorizontalAlignment = HorizontalAlignment.Left };
-        tokBox.LostFocus += (_, _) => { AppSettings.Instance.GitHubToken = tokBox.Text.Trim(); AppSettings.Instance.Save(); };
-        c3.Children.Add(tokBox);
 
         var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 12, 0, 0) };
-        var chkNow = new Button { Content = "⟳  Check for GitHub Updates Now", FontWeight = FontWeights.Bold };
+        var chkNow = new Button { Content = "⟳  Check for updates now", FontWeight = FontWeights.Bold };
         chkNow.Click += async (_, _) => await CheckForUpdatesAsync(silentIfUpToDate: false);
-        var drvNow = new Button { Content = "🎮  Verify / Reinstall ViGEmBus Driver" };
+        var drvNow = new Button { Content = "🎮  Repair / reinstall ViGEmBus driver" };
         drvNow.Click += DriverBtn_Click;
         btnRow.Children.Add(chkNow);
         btnRow.Children.Add(drvNow);
         c3.Children.Add(btnRow);
+        if (!Updater.IsSharedPlayPreview)
+        {
+            var checkPreview = new Button
+            {
+                Content = "Check for Shared Play preview",
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            checkPreview.Click += async (_, _) => await CheckForUpdatesAsync(silentIfUpToDate: false, sharedPlayPreview: true);
+            c3.Children.Add(checkPreview);
+        }
+
+        // Where updates come from: rarely changed, so folded away
+        var adv = new StackPanel();
+        adv.Children.Add(Label("GitHub repository (owner/repo)", 6));
+        var repoBox = new TextBox { Text = AppSettings.Instance.GitHubRepo, Width = 340, HorizontalAlignment = HorizontalAlignment.Left };
+        repoBox.LostFocus += (_, _) => { AppSettings.Instance.GitHubRepo = repoBox.Text.Trim(); AppSettings.Instance.Save(); };
+        adv.Children.Add(repoBox);
+        adv.Children.Add(Label("GitHub token (only for a private repository)", 8));
+        var tokBox = new TextBox { Text = AppSettings.Instance.GitHubToken, Width = 440, HorizontalAlignment = HorizontalAlignment.Left };
+        tokBox.LostFocus += (_, _) => { AppSettings.Instance.GitHubToken = tokBox.Text.Trim(); AppSettings.Instance.Save(); };
+        adv.Children.Add(tokBox);
+        c3.Children.Add(new Expander { Header = "Advanced: update source", Content = adv, Foreground = (Brush)FindResource("Dim"), Margin = new Thickness(0, 12, 0, 0) });
 
         static void AddCheck(StackPanel parent, string t, bool v, Action<bool> set)
         {
@@ -1752,7 +2170,12 @@ public partial class MainWindow : Window
             parent.Children.Add(c);
         }
         static void AddSlider(StackPanel parent, string t, double min, double max, double v, Action<double> set)
+            => AddSliderStep(parent, t, min, max, v, set, 0);
+
+        /// <summary>Slider + typed box + (−)(+) buttons that nudge by <paramref name="step"/> (0 = pick one from the range).</summary>
+        static void AddSliderStep(StackPanel parent, string t, double min, double max, double v, Action<double> set, double step)
         {
+            if (step <= 0) step = max - min >= 200 ? 5 : max - min >= 50 ? 1 : max - min >= 2 ? 0.1 : 0.01;
             static string Fmt(double x) => x.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
 
             var lbl = new TextBlock
@@ -1776,11 +2199,25 @@ public partial class MainWindow : Window
                 ToolTip = $"Type a value ({Fmt(min)}–{Fmt(max)}) and press Enter"
             };
             var head = new DockPanel { Width = 440, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 2), LastChildFill = true };
+            System.Windows.Controls.Primitives.RepeatButton Nudge(string txt, int dir)
+            {
+                var b = new System.Windows.Controls.Primitives.RepeatButton { Content = txt, Width = 22, Height = 22, Padding = new Thickness(0), Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Bottom, Delay = 400, Interval = 60,
+                    ToolTip = $"{(dir < 0 ? "Lower" : "Raise")} by {Fmt(step)} (hold to keep going)" };
+                return b;
+            }
+            var plus = Nudge("+", 1); var minus = Nudge("−", -1);
+            DockPanel.SetDock(plus, Dock.Right);
             DockPanel.SetDock(box, Dock.Right);
+            DockPanel.SetDock(minus, Dock.Right);
+            head.Children.Add(plus);
             head.Children.Add(box);
+            head.Children.Add(minus);
             head.Children.Add(lbl);
 
             var s = new Slider { Minimum = min, Maximum = max, Value = v, Width = 440, HorizontalAlignment = HorizontalAlignment.Left };
+            if (step >= 1) { s.TickFrequency = step; s.IsSnapToTickEnabled = true; } // whole numbers for wide ranges
+            plus.Click += (_, _) => s.Value = Math.Round(Math.Clamp(s.Value + step, min, max), 3);
+            minus.Click += (_, _) => s.Value = Math.Round(Math.Clamp(s.Value - step, min, max), 3);
             s.ValueChanged += (_, e) =>
             {
                 set(Math.Round(e.NewValue, 2));
@@ -1822,6 +2259,7 @@ public partial class MainWindow : Window
         FilterBox.Text = "";
         Grid.ItemsSource = _cur.Bindings;
         BuildSettings();
+        BuildHotkeysPanel();
         BuildKeyInspector();
         UpdateSchemeHeader();
         Changed();
@@ -1847,15 +2285,108 @@ public partial class MainWindow : Window
 
     void AddProfile(Profile p)
     {
-        while (_profiles.Any(x => x.Name == p.Name)) p.Name += " (2)";
+        // a new profile must not take another profile's name or file (files can be renamed in Explorer)
+        var baseName = p.Name; int n = 2;
+        while (_profiles.Any(x => string.Equals(x.Name, p.Name, StringComparison.OrdinalIgnoreCase) ||
+                                  string.Equals(x.FilePath, p.NameFilePath, StringComparison.OrdinalIgnoreCase)))
+            p.Name = $"{baseName} ({n++})";
+        p.SourceFile = null;
         p.Save();
         _profiles.Add(p);
         ProfileList.Items.Refresh();
         ProfileList.SelectedItem = p;
     }
 
-    void New_Click(object s, RoutedEventArgs e) => AddProfile(new Profile { Name = "Custom Profile" });
-    void Dup_Click(object s, RoutedEventArgs e) { if (_cur != null) { var c = _cur.Clone(); c.LayoutId = GtaLayoutId.Custom; c.Name += " Copy"; AddProfile(c); } }
+    // ---- Profile names ----
+    bool IsBuiltInPreset(Profile p) => p.LayoutId != GtaLayoutId.Custom &&
+        Profile.GtaLayouts.Any(x => x.Id == p.LayoutId && string.Equals(x.ProfileName, p.Name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Why <paramref name="name"/> can't be used (or null). Names become file names, so two names that
+    /// map to the same file clash too.</summary>
+    string ProfileNameError(string name, Profile renaming)
+    {
+        if (name.Length > NameDialog.MaxLength) return $"Keep it under {NameDialog.MaxLength} characters.";
+        if (Profile.GtaLayouts.Any(x => string.Equals(x.ProfileName, name, StringComparison.OrdinalIgnoreCase)))
+            return "That's a built-in scheme's name. Pick another.";
+        var file = new Profile { Name = name }.NameFilePath;
+        var clash = _profiles.FirstOrDefault(p => !ReferenceEquals(p, renaming) &&
+            (string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase) || string.Equals(p.FilePath, file, StringComparison.OrdinalIgnoreCase)));
+        return clash != null ? $"You already have a profile called '{clash.Name}'." : null;
+    }
+
+    string AskProfileName(string title, string prompt, string initial, Profile renaming = null, string okText = "SAVE")
+    {
+        var dlg = new NameDialog(title, prompt, initial, okText) { Owner = this, Validate = n => ProfileNameError(n, renaming) };
+        return dlg.ShowDialog() == true ? dlg.Value : null;
+    }
+
+    string UniqueName(string baseName)
+    {
+        string n = baseName; int i = 2;
+        while (ProfileNameError(n, null) != null) n = $"{baseName} ({i++})";
+        return n;
+    }
+
+    void New_Click(object s, RoutedEventArgs e)
+    {
+        var name = AskProfileName("New Profile", "Name your new profile:", UniqueName("Custom Profile"), okText: "CREATE");
+        if (name != null) AddProfile(new Profile { Name = name, BaseLayout = _cur?.SchemeId ?? GtaLayoutId.Default });
+    }
+
+    void Dup_Click(object s, RoutedEventArgs e)
+    {
+        if (_cur != null) CloneWithName(_cur, $"Copy of '{_cur.Name}'. Name it:");
+    }
+
+    void CloneWithName(Profile src, string prompt)
+    {
+        var name = AskProfileName("Clone Profile", prompt, UniqueName(src.Name + " Copy"), okText: "CREATE");
+        if (name == null) return;
+        SyncProfile();
+        var c = src.Clone();
+        c.BaseLayout = src.SchemeId; // keeps the labels of the scheme it came from
+        c.Name = name;
+        AddProfile(c);
+    }
+
+    void Rename_Click(object s, RoutedEventArgs e) => RenameProfile(_cur);
+
+    void ProfileList_MouseDoubleClick(object s, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if ((e.OriginalSource as DependencyObject) is { } d && ItemsControl.ContainerFromElement(ProfileList, d) is ListBoxItem { DataContext: Profile p })
+            RenameProfile(p);
+    }
+
+    void RenameProfile(Profile p)
+    {
+        if (p == null) return;
+        if (IsBuiltInPreset(p))
+        {
+            // the built-in schemes are found by their name; renaming one would just bring the original back
+            CloneWithName(p, $"'{p.Name}' is a built-in scheme, so it keeps its name. Make your own named copy of it:");
+            return;
+        }
+        var name = AskProfileName("Rename Profile", $"New name for '{p.Name}':", p.Name, renaming: p);
+        if (name == null || name == p.Name) return;
+
+        if (ReferenceEquals(p, _cur)) SyncProfile();
+        var oldFile = p.FilePath;
+        p.Name = name;
+        p.SourceFile = null; // the file follows the new name
+        try
+        {
+            p.Save();
+            if (!string.Equals(oldFile, p.FilePath, StringComparison.OrdinalIgnoreCase)) File.Delete(oldFile);
+        }
+        catch (Exception ex) { MessageBox.Show("Couldn't save the renamed profile: " + ex.Message, "re-B.U.N.S", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        if (ReferenceEquals(p, _cur))
+        {
+            AppSettings.Instance.LastSelectedProfile = p.Name;
+            AppSettings.Instance.Save();
+            _lastJson = "";
+        }
+        ProfileList.Items.Refresh();
+    }
     void Del_Click(object s, RoutedEventArgs e)
     {
         if (_cur == null || MessageBox.Show($"Delete profile '{_cur.Name}'?", "re-B.U.N.S", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
@@ -1868,7 +2399,7 @@ public partial class MainWindow : Window
 
     void ResetGta_Click(object s, RoutedEventArgs e)
     {
-        var id = (_cur?.LayoutId is not null and not GtaLayoutId.Custom) ? _cur.LayoutId : GtaLayoutId.Default;
+        var id = _cur?.SchemeId ?? GtaLayoutId.Default;
         var info = Profile.GtaLayouts.FirstOrDefault(x => x.Id == id) ?? Profile.GtaLayouts[0];
         if (MessageBox.Show($"Restore Control Scheme '{info.SchemeName} ({info.Index}/3)' back to its default GTA 6 keybinds?",
             "Restore Default", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
@@ -1878,12 +2409,72 @@ public partial class MainWindow : Window
 
     void Import_Click(object s, RoutedEventArgs e)
     {
-        string initDir = @"C:\Users\Public\Documents\reWASD\Profiles";
-        if (!Directory.Exists(initDir)) initDir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        var dlg = new OpenFileDialog { Filter = "reWASD config (*.rewasd)|*.rewasd", InitialDirectory = initDir };
+        var dlg = new OpenFileDialog
+        {
+            Filter = "Profiles (*.rebuns;*.json;*.rewasd)|*.rebuns;*.json;*.rewasd|re-B.U.N.S profile (*.rebuns)|*.rebuns|reWASD config (*.rewasd)|*.rewasd",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        };
         if (dlg.ShowDialog() != true) return;
-        try { AddProfile(RewasdImporter.Import(dlg.FileName)); }
-        catch (Exception ex) { MessageBox.Show("Import failed: " + ex.Message); }
+        try
+        {
+            if (System.IO.Path.GetExtension(dlg.FileName).Equals(".rewasd", StringComparison.OrdinalIgnoreCase))
+                AddProfile(RewasdImporter.Import(dlg.FileName));
+            else
+                AddSharedProfile(Profile.FromShared(File.ReadAllText(dlg.FileName)));
+        }
+        catch (Exception ex) { MessageBox.Show("Import failed: " + ex.Message, "re-B.U.N.S", MessageBoxButton.OK, MessageBoxImage.Warning); }
+    }
+
+    // drop a .rebuns / .json profile or a .rewasd config anywhere on the window to add it
+    static readonly string[] DropExts = { ".rebuns", ".json", ".rewasd" };
+
+    static string[] DroppedProfiles(DragEventArgs e) =>
+        e.Data.GetData(DataFormats.FileDrop) is string[] files
+            ? files.Where(f => DropExts.Contains(System.IO.Path.GetExtension(f).ToLowerInvariant())).ToArray()
+            : Array.Empty<string>();
+
+    void Window_DragOver(object s, DragEventArgs e)
+    {
+        e.Effects = DroppedProfiles(e).Length > 0 ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    void Window_Drop(object s, DragEventArgs e)
+    {
+        foreach (var f in DroppedProfiles(e))
+        {
+            try
+            {
+                if (System.IO.Path.GetExtension(f).Equals(".rewasd", StringComparison.OrdinalIgnoreCase)) AddProfile(RewasdImporter.Import(f));
+                else AddSharedProfile(Profile.FromShared(File.ReadAllText(f)));
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Couldn't add {System.IO.Path.GetFileName(f)}: {ex.Message}", "re-B.U.N.S", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+    }
+
+    void AddSharedProfile(Profile p)
+    {
+        AddProfile(p);
+        MessageBox.Show($"Added profile '{p.Name}' ({p.Bindings.Count} binds). It's selected now.", "Profile Imported",
+            MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    void ExportProfile_Click(object s, RoutedEventArgs e)
+    {
+        if (_cur == null) return;
+        SyncProfile();
+        var dlg = new SaveFileDialog
+        {
+            Filter = "re-B.U.N.S profile (*.rebuns)|*.rebuns",
+            FileName = string.Join("_", _cur.Name.Split(System.IO.Path.GetInvalidFileNameChars())) + ".rebuns",
+            InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        };
+        if (dlg.ShowDialog() != true) return;
+        try { File.WriteAllText(dlg.FileName, _cur.ToShareFile()); }
+        catch (Exception ex) { MessageBox.Show("Export failed: " + ex.Message); }
     }
 
     void Folder_Click(object s, RoutedEventArgs e) => Process.Start("explorer.exe", Profile.Folder);
@@ -1968,16 +2559,17 @@ public partial class MainWindow : Window
         {
             bool on = s.Has(t)
                 || (t == PadTarget.LT && s.LT > 0) || (t == PadTarget.RT && s.RT > 0);
-            sh.Fill = on ? OnFill : DarkBtnFill;
+            sh.Fill = sh is Rectangle ? (on ? OnFill : DarkBtnFill) : (on ? PressedOverlay : Brushes.Transparent);
         }
 
         double lxN = s.LX / 32767.0, lyN = -s.LY / 32767.0;
         double rxN = s.RX / 32767.0, ryN = -s.RY / 32767.0;
 
-        Canvas.SetLeft(_padLsDot, 465 + lxN * 18 - 4);
-        Canvas.SetTop(_padLsDot, 250 + lyN * 18 - 4);
-        Canvas.SetLeft(_padRsDot, 585 + rxN * 18 - 4);
-        Canvas.SetTop(_padRsDot, 312 + ryN * 18 - 4);
+        var ls = CurSpots.First(x => x.T == PadTarget.LS); var rs = CurSpots.First(x => x.T == PadTarget.RS);
+        Canvas.SetLeft(_padLsDot, ls.X + lxN * 18 - 4);
+        Canvas.SetTop(_padLsDot, ls.Y + lyN * 18 - 4);
+        Canvas.SetLeft(_padRsDot, rs.X + rxN * 18 - 4);
+        Canvas.SetTop(_padRsDot, rs.Y + ryN * 18 - 4);
 
         Canvas.SetLeft(LsDot, 48 + lxN * 38 - 5);
         Canvas.SetTop(LsDot, 48 + lyN * 38 - 5);
@@ -2055,6 +2647,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         SyncProfile();
+        ShutdownPromptOverlay();
         _engine.Dispose();
         try
         {

@@ -12,6 +12,15 @@ public enum PadTarget
     LT, RT,
     LStickUp, LStickDown, LStickLeft, LStickRight,
     RStickUp, RStickDown, RStickLeft, RStickRight,
+    RStickRotate, // overlay only ("rotate the right stick" prompt, e.g. the key cloner); never sent to the pad
+    RStickUpDown, // overlay only ("move the right stick up/down" prompt, e.g. scrolling); never sent to the pad
+    Focus,        // presses L3 + R3 together. Its own target, so its key (Caps) is never shown as the L3 / R3 key on the overlay
+}
+
+public static class PadTargets
+{
+    /// <summary>Targets a key can be bound to (excludes overlay-only ones).</summary>
+    public static readonly PadTarget[] Bindable = Enum.GetValues<PadTarget>().Where(t => t is not (PadTarget.RStickRotate or PadTarget.RStickUpDown)).ToArray();
 }
 
 /// <summary>How the physical key / mouse button triggers the binding.</summary>
@@ -91,6 +100,9 @@ public static class ControllerNames
             PadTarget.RStickDown => "Right Stick ↓",
             PadTarget.RStickLeft => "Right Stick ←",
             PadTarget.RStickRight => "Right Stick →",
+            PadTarget.RStickRotate => "Right Stick ⟳",
+            PadTarget.RStickUpDown => "Right Stick ↕",
+            PadTarget.Focus => "Focus (L3 + R3)",
             _ => target.ToString()
         },
         _ => target switch
@@ -120,6 +132,9 @@ public static class ControllerNames
             PadTarget.RStickDown => "Right Stick ↓",
             PadTarget.RStickLeft => "Right Stick ←",
             PadTarget.RStickRight => "Right Stick →",
+            PadTarget.RStickRotate => "Right Stick ⟳",
+            PadTarget.RStickUpDown => "Right Stick ↕",
+            PadTarget.Focus => "Focus (L3 + R3)",
             _ => target.ToString()
         }
     };
@@ -147,6 +162,7 @@ public static class ControllerNames
             PadTarget.DRight => "✚→",
             PadTarget.LStickUp or PadTarget.LStickDown or PadTarget.LStickLeft or PadTarget.LStickRight => "L",
             PadTarget.RStickUp or PadTarget.RStickDown or PadTarget.RStickLeft or PadTarget.RStickRight => "R",
+            PadTarget.Focus => "L3+R3",
             _ => target.ToString()
         },
         _ => target switch
@@ -170,6 +186,7 @@ public static class ControllerNames
             PadTarget.DRight => "✚→",
             PadTarget.LStickUp or PadTarget.LStickDown or PadTarget.LStickLeft or PadTarget.LStickRight => "L",
             PadTarget.RStickUp or PadTarget.RStickDown or PadTarget.RStickLeft or PadTarget.RStickRight => "R",
+            PadTarget.Focus => "L3+R3",
             _ => target.ToString()
         }
     };
@@ -177,11 +194,11 @@ public static class ControllerNames
     public static string FormatLabel(string label, ControllerType type)
     {
         if (string.IsNullOrEmpty(label) || type != ControllerType.PlayStation) return label;
-        return label
-            .Replace("LB", "L1")
-            .Replace("RB", "R1")
-            .Replace("LT", "L2")
-            .Replace("RT", "R2")
+        // whole words only: "PARTNER" / "DEFAULT" must not become "PAR2NER" / "DEFAUL2"
+        return System.Text.RegularExpressions.Regex.Replace(label, @"\b(LB|RB|LT|RT)\b", m => m.Value switch
+            {
+                "LB" => "L1", "RB" => "R1", "LT" => "L2", _ => "R2"
+            })
             .Replace("/ B)", "/ ○)")
             .Replace("/ A)", "/ ✕)")
             .Replace("/ X)", "/ □)")
@@ -228,12 +245,42 @@ public class MouseSettings
     public double Curve { get; set; } = 1.0;
     public double SmoothingMs { get; set; } = 12.0;
     public bool InvertY { get; set; }
+    /// <summary>Flick carry: mouse movement beyond full stick is kept and paid out by holding full stick up to this long (0 = off).</summary>
+    public double FlickCarryMs { get; set; } = 400.0;
 }
 
 public class Profile
 {
     public string Name { get; set; } = "New Profile";
     public GtaLayoutId LayoutId { get; set; } = GtaLayoutId.Custom;
+
+    /// <summary>For a custom profile: the in-game control scheme it is made for (its labels, Left-Handed wheel ...).
+    /// Custom = not known yet (worked out from the binds on load).</summary>
+    public GtaLayoutId BaseLayout { get; set; } = GtaLayoutId.Custom;
+
+    /// <summary>The in-game control scheme this profile's labels and scheme logic follow.</summary>
+    [JsonIgnore]
+    public GtaLayoutId SchemeId => LayoutId != GtaLayoutId.Custom ? LayoutId
+        : BaseLayout != GtaLayoutId.Custom ? BaseLayout : GtaLayoutId.Default;
+
+    /// <summary>The built-in scheme whose binds this profile shares the most of (what it was most likely copied from).</summary>
+    public GtaLayoutId GuessBaseLayout()
+    {
+        static HashSet<(int, PadTarget, string)> Set(IEnumerable<Binding> bs) =>
+            new(bs.Select(b => (InputNames.ToCode(b.Input), b.Target, string.IsNullOrEmpty(b.Scenario) ? "All" : b.Scenario)));
+        var mine = Set(Bindings);
+        // shared / all (Jaccard), so a scheme with more binds doesn't win just by being bigger
+        double Score(GtaLayoutId id)
+        {
+            var theirs = Set(CreateGta6Preset(id).Bindings);
+            int both = theirs.Count(mine.Contains);
+            return both / (double)(mine.Count + theirs.Count - both);
+        }
+        return GtaLayouts.Select(i => i.Id)
+            .OrderByDescending(Score)
+            .ThenBy(id => id == GtaLayoutId.Default ? 0 : 1)
+            .First();
+    }
     public ControllerType ControllerType { get; set; } = ControllerType.Xbox;
     public string ActiveScenario { get; set; } = "On Foot";
     public List<string> Processes { get; set; } = new();
@@ -245,7 +292,122 @@ public class Profile
 
     /// <summary>Bumped whenever the built-in preset bindings change so saved copies get refreshed.</summary>
     public int PresetVersion { get; set; }
-    public const int CurrentPresetVersion = 2;
+    public const int CurrentPresetVersion = 3;
+    /// <summary>Presets saved before this version get their bindings rebuilt; newer ones only get additions (3: Caps = Focus).</summary>
+    const int RebuildBelowPresetVersion = 2;
+
+    /// <summary>One-time fixes already applied to this saved profile (1: vehicle Handbrake moved to A; 2: L-Shift = Headlights while driving; 3: Bicycle binds; 4: Aircraft binds).</summary>
+    public int FixLevel { get; set; }
+    public const int CurrentFixLevel = 4;
+
+    /// <summary>Riding a bike, per game scheme (bicycle controls: Default RT pedal / LT brake / B bunnyhop / A sprint / L3 bell;
+    /// Classic A pedal+sprint / RT front brake / LT rear brake / X bunnyhop; Left-Handed mirrors and swaps Bell (A) with
+    /// Sprint (R3)). W pedals, S brakes, Space bunnyhops, Shift sprints, E rings the bell, L-Click shoots.</summary>
+    public static List<Binding> BicycleBinds(GtaLayoutId scheme)
+    {
+        const string Bk = "Bicycle";
+        var list = new List<Binding>();
+        void B(string k, PadTarget t, string n) => list.Add(new Binding { Input = k, Target = t, Note = n, Scenario = Bk });
+        string N(PadTarget t) => InputNames.ShortTarget(t);
+        bool lh = scheme == GtaLayoutId.LeftHanded, classic = scheme == GtaLayoutId.Classic;
+        var pedal = classic ? PadTarget.A : lh ? PadTarget.LT : PadTarget.RT;
+        var brake = lh ? PadTarget.RT : PadTarget.LT;
+        var hop = classic ? PadTarget.X : PadTarget.B;
+        var sprint = lh ? PadTarget.RS : PadTarget.A;
+        var bell = lh ? PadTarget.A : PadTarget.LS;
+        var shoot = lh ? PadTarget.LB : PadTarget.RB;
+        var look = lh ? PadTarget.LS : PadTarget.RS;
+        B("W", pedal, $"Pedal ({N(pedal)})");
+        B("S", brake, $"{(classic ? "Rear Brake / Reverse" : "Brake / Reverse")} ({N(brake)})");
+        B("A", lh ? PadTarget.RStickLeft : PadTarget.LStickLeft, "Steer Left");
+        B("D", lh ? PadTarget.RStickRight : PadTarget.LStickRight, "Steer Right");
+        B("Space", hop, $"Bunnyhop ({N(hop)})");
+        B("LShiftKey", sprint, $"Sprint ({N(sprint)})");
+        B("E", bell, $"Bell ({N(bell)})");
+        B("Mouse1", shoot, $"Shoot ({N(shoot)})");
+        if (classic) B("Mouse2", PadTarget.RT, "Front Brake (RT)");
+        B("F", PadTarget.Y, "Dismount (Y)");
+        B("C", look, $"Look Behind ({N(look)})");
+        return list;
+    }
+
+    /// <summary>Flying a helicopter or plane. The left stick pitches and rolls (leaning forward flies forward), the triggers climb
+    /// and descend, X / B yaw. Left-Handed mirrors the sticks, triggers and bumpers. W/S/A/D pitch and roll, Space climbs,
+    /// Ctrl descends, Q / E yaw, G undercarriage, L-Click shoots, F exits.</summary>
+    public static List<Binding> AircraftBinds(GtaLayoutId scheme)
+    {
+        const string Ac = "Aircraft";
+        var list = new List<Binding>();
+        void B(string k, PadTarget t, string n) => list.Add(new Binding { Input = k, Target = t, Note = n, Scenario = Ac });
+        string N(PadTarget t) => InputNames.ShortTarget(t);
+        bool lh = scheme == GtaLayoutId.LeftHanded;
+        var up = lh ? PadTarget.LT : PadTarget.RT;
+        var down = lh ? PadTarget.RT : PadTarget.LT;
+        var shoot = lh ? PadTarget.LB : PadTarget.RB;
+        var gear = lh ? PadTarget.RS : PadTarget.LS;
+        var look = lh ? PadTarget.LS : PadTarget.RS;
+        B("W", lh ? PadTarget.RStickUp : PadTarget.LStickUp, "Pitch Forward / Fly Forward");
+        B("S", lh ? PadTarget.RStickDown : PadTarget.LStickDown, "Pitch Back / Slow Down");
+        B("A", lh ? PadTarget.RStickLeft : PadTarget.LStickLeft, "Roll Left");
+        B("D", lh ? PadTarget.RStickRight : PadTarget.LStickRight, "Roll Right");
+        B("Space", up, $"Climb / Throttle Up ({N(up)})");
+        B("LControlKey", down, $"Descend / Throttle Down ({N(down)})");
+        B("Q", PadTarget.X, "Yaw Left (X)");
+        B("E", PadTarget.B, "Yaw Right (B)");
+        B("G", gear, $"Undercarriage ({N(gear)})");
+        B("Mouse1", shoot, $"Shoot ({N(shoot)})");
+        B("F", PadTarget.Y, "Exit Vehicle (Y)");
+        B("C", look, $"Look Behind ({N(look)})");
+        return list;
+    }
+
+    /// <summary>The game's Headlights button while driving: X in Classic, B in the other schemes.</summary>
+    public static PadTarget HeadlightsButton(GtaLayoutId scheme) => scheme == GtaLayoutId.Classic ? PadTarget.X : PadTarget.B;
+
+    /// <summary>Fixes binds that older versions set up wrong, only where the old default bind is still untouched
+    /// (same key, scenario and note), so the user's own changes are kept.</summary>
+    bool ApplyFixes()
+    {
+        if (FixLevel >= CurrentFixLevel) return false;
+        const string V = "Land / Water Vehicles";
+        if (FixLevel < 2 && !Bindings.Any(b => b.Scenario == V && InputNames.SameKey(b.Input, "LShiftKey")))
+        {
+            // L-Shift turns the headlights on / off while driving (it used to carry Run into the car)
+            var h = HeadlightsButton(SchemeId);
+            Bindings.Add(new Binding { Input = "LShiftKey", Target = h, Note = $"Headlights ({InputNames.ShortTarget(h)})", Scenario = V });
+        }
+        // 3: bike controls (before, a bike used the On Foot or car binds, which press the wrong buttons on a bike)
+        if (FixLevel < 3 && !Bindings.Any(b => b.Scenario == "Bicycle"))
+            Bindings.AddRange(BicycleBinds(SchemeId));
+        // 4: flight controls (before, a helicopter or plane used the car binds)
+        if (FixLevel < 4 && !Bindings.Any(b => b.Scenario == "Aircraft"))
+            Bindings.AddRange(AircraftBinds(SchemeId));
+        if (FixLevel < 1)
+        foreach (var b in Bindings.Where(b => b.Scenario == V))
+        {
+            // Space was put on the shoot button (RB / LB) as "Handbrake"; the game's handbrake is A
+            if (InputNames.SameKey(b.Input, "Space") && b.Target != PadTarget.A && (b.Note ?? "").StartsWith("Handbrake (", StringComparison.OrdinalIgnoreCase))
+            { b.Target = PadTarget.A; b.Note = "Handbrake (A)"; }
+            // that button is the game's Shoot, not "drive-by shoot while aiming"
+            else if ((b.Note ?? "").StartsWith("Drive-by Shoot (", StringComparison.OrdinalIgnoreCase))
+                b.Note = $"Shoot ({InputNames.ShortTarget(b.Target)})";
+        }
+        FixLevel = CurrentFixLevel;
+        return true;
+    }
+
+    /// <summary>Saved profiles get the Focus (L3 + R3) bind on Caps once, unless they already have a Focus bind or use Caps.</summary>
+    public bool FocusBindAdded { get; set; }
+
+    bool AddFocusBindOnce()
+    {
+        if (FocusBindAdded) return false;
+        FocusBindAdded = true;
+        if (!Bindings.Any(b => b.Target == PadTarget.Focus) &&
+            !Bindings.Any(b => InputNames.SameKey(b.Input, "Capital")))
+            Bindings.Add(new Binding { Input = "Capital", Target = PadTarget.Focus, Note = "FOCUS (L3 + R3)", Scenario = "All" });
+        return true;
+    }
 
     static readonly JsonSerializerOptions Json = new()
     {
@@ -386,6 +548,139 @@ public class Profile
         }
     };
 
+    // ================= In-game labels per scenario =================
+    // Default scheme, read from the game's own controls screens (Xbox + PS5 screenshots, tap and hold views merged).
+    // Tap label, hold label (null = none). A null tap with a hold label = hold-only.
+    static CalloutSpec S(PadTarget t, string tap, string hold = null) => new(t, "", tap, hold, IsLeftSide(t));
+
+    static bool IsLeftSide(PadTarget t) => t is PadTarget.Back or PadTarget.LB or PadTarget.LT or PadTarget.DUp or PadTarget.DLeft
+        or PadTarget.DDown or PadTarget.DRight or PadTarget.LS or PadTarget.LStickUp;
+
+    static readonly PadTarget[] CalloutOrder =
+    {
+        PadTarget.Back, PadTarget.LB, PadTarget.LT, PadTarget.DUp, PadTarget.DLeft, PadTarget.DDown, PadTarget.DRight, PadTarget.LS, PadTarget.LStickUp,
+        PadTarget.Start, PadTarget.RB, PadTarget.RT, PadTarget.Y, PadTarget.X, PadTarget.B, PadTarget.A, PadTarget.RS, PadTarget.RStickUp
+    };
+
+    public static readonly string[] GameScenarios = { "On Foot", "Aiming", "Melee", "Land / Water Vehicles", "Aircraft", "Bicycle", "Swimming", "Parachute" };
+
+    static readonly Dictionary<string, CalloutSpec[]> DefaultScenarioCallouts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Aiming"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LB, "HOLSTER", "LOADOUT"), S(PadTarget.LT, "AIM / INTERACT"),
+            S(PadTarget.DUp, "ZOOM SCOPE IN"), S(PadTarget.DLeft, "SWITCH SHOULDER"), S(PadTarget.DDown, "ZOOM SCOPE OUT"),
+            S(PadTarget.DRight, "DETONATE EXPLOSIVES"), S(PadTarget.LS, "RUN"), S(PadTarget.LStickUp, "MOVE"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RB, "COVER", "QUICK THROW"), S(PadTarget.RT, "SHOOT"),
+            S(PadTarget.Y, "QUICK SWAP WEAPON"), S(PadTarget.X, "MELEE"), S(PadTarget.B, "CROUCH"),
+            S(PadTarget.RS, "ZOOM / THROW PATH"), S(PadTarget.RStickUp, "LOOK"),
+        },
+        ["Melee"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LT, "LOCK-ON / STRAFE"), S(PadTarget.LStickUp, "MOVE"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RT, "GRAPPLE"), S(PadTarget.X, "PUNCH / KICK"),
+            S(PadTarget.A, "BLOCK / DODGE"), S(PadTarget.RStickUp, "LOOK"),
+        },
+        ["Land / Water Vehicles"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LB, "HOLSTER"), S(PadTarget.LT, "BRAKE / REVERSE"),
+            S(PadTarget.DUp, "CELLPHONE", "INTERACT"), S(PadTarget.DLeft, "INDICATE LEFT"), S(PadTarget.DDown, "OBJECTIVE / MINIMAP", "QUICK NAVIGATION"),
+            S(PadTarget.DRight, "INDICATE RIGHT", "PARTNER MENU"), S(PadTarget.LS, "HORN / NITROUS"), S(PadTarget.LStickUp, "TURN"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RB, "SHOOT"), S(PadTarget.RT, "ACCELERATE"),
+            S(PadTarget.Y, "EXIT VEHICLE"), S(PadTarget.X, "MELEE"), S(PadTarget.B, "HEADLIGHTS", "DUCK"),
+            S(PadTarget.A, "HANDBRAKE"), S(PadTarget.RS, "LOOK BEHIND"), S(PadTarget.RStickUp, "LOOK"),
+        },
+        ["Aircraft"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LB, "HOLSTER"), S(PadTarget.LT, "THROTTLE DOWN"),
+            S(PadTarget.DUp, "CELLPHONE"), S(PadTarget.DLeft, "RADIO CONTROLS"), S(PadTarget.DDown, "OBJECTIVE / MINIMAP"),
+            S(PadTarget.DRight, null, "PARTNER MENU"), S(PadTarget.LS, "UNDERCARRIAGE"), S(PadTarget.LStickUp, "PITCH / ROLL"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RB, "SHOOT"), S(PadTarget.RT, "THROTTLE UP"),
+            S(PadTarget.Y, "EXIT VEHICLE"), S(PadTarget.X, "YAW LEFT"), S(PadTarget.B, "YAW RIGHT"),
+            S(PadTarget.RS, "LOOK BEHIND"), S(PadTarget.RStickUp, "LOOK"),
+        },
+        ["Bicycle"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LB, "HOLSTER", "LOADOUT"), S(PadTarget.LT, "BRAKE / REVERSE"),
+            S(PadTarget.DUp, "CELLPHONE", "INTERACT"), S(PadTarget.DDown, "OBJECTIVE / MINIMAP", "QUICK NAVIGATION"),
+            S(PadTarget.DRight, null, "PARTNER MENU"), S(PadTarget.LS, "BELL"), S(PadTarget.LStickUp, "TURN / LEAN"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RB, "SHOOT"), S(PadTarget.RT, "PEDAL / MOVE FORWARD"),
+            S(PadTarget.Y, "DISMOUNT"), S(PadTarget.X, "MELEE"), S(PadTarget.B, "BUNNYHOP"),
+            S(PadTarget.A, "SPRINT"), S(PadTarget.RS, "LOOK BEHIND"), S(PadTarget.RStickUp, "LOOK"),
+        },
+        ["Swimming"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LB, "HOLSTER"), S(PadTarget.LT, "AIM / STRAFE"),
+            S(PadTarget.DLeft, "RADIO CONTROLS"), S(PadTarget.DDown, "OBJECTIVE / MINIMAP"), S(PadTarget.DRight, null, "PARTNER MENU"),
+            S(PadTarget.LS, "SWIM FASTER"), S(PadTarget.LStickUp, "MOVE"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RB, "DIVE"), S(PadTarget.RT, "SHOOT"),
+            S(PadTarget.X, "MELEE"), S(PadTarget.A, "SURFACE"), S(PadTarget.RS, "LOOK BEHIND"), S(PadTarget.RStickUp, "LOOK"),
+        },
+        ["Parachute"] = new[]
+        {
+            S(PadTarget.Back, "MAP"), S(PadTarget.LB, "HOLSTER"), S(PadTarget.LT, "BRAKE LEFT"),
+            S(PadTarget.DUp, "CELLPHONE"), S(PadTarget.DLeft, "RADIO CONTROLS"), S(PadTarget.DDown, "OBJECTIVE / MINIMAP"),
+            S(PadTarget.DRight, null, "PARTNER MENU"), S(PadTarget.LStickUp, "TURN"),
+            S(PadTarget.Start, "PAUSE"), S(PadTarget.RB, "SHOOT"), S(PadTarget.RT, "BRAKE RIGHT"),
+            S(PadTarget.Y, "DETACH PARACHUTE"), S(PadTarget.A, "OPEN PARACHUTE"), S(PadTarget.RS, "LOOK BEHIND"), S(PadTarget.RStickUp, "LOOK"),
+        },
+    };
+
+    // Classic and Left-Handed per scenario, from the published scheme tables (Insider Gaming's full per-scheme tables,
+    // cross-checked with GamerFuzion and OutputLag). Classic changes these buttons vs Default (tap + hold both null =
+    // the button does nothing there); Aircraft and Parachute are the same as Default.
+    static readonly Dictionary<string, (PadTarget T, string Tap, string Hold)[]> ClassicChanges = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Aiming"] = new[] { (PadTarget.A, "RUN", (string)null), (PadTarget.X, "JUMP / CLIMB", null), (PadTarget.B, "MELEE", null), (PadTarget.LS, "CROUCH", null) },
+        ["Melee"] = new[] { (PadTarget.X, "BLOCK / DODGE", (string)null), (PadTarget.B, "PUNCH / KICK", null), (PadTarget.A, null, null) },
+        ["Land / Water Vehicles"] = new[] { (PadTarget.X, "HEADLIGHTS", "DUCK"), (PadTarget.B, "MELEE", null) },
+        ["Bicycle"] = new[]
+        {
+            (PadTarget.RT, "FRONT BRAKE", (string)null), (PadTarget.LT, "REAR BRAKE / REVERSE", null),
+            (PadTarget.A, "PEDAL / SPRINT", null), (PadTarget.X, "BUNNYHOP", null), (PadTarget.B, "MELEE", null)
+        },
+        ["Swimming"] = new[] { (PadTarget.X, "SURFACE", (string)null), (PadTarget.A, "SWIM FASTER", null), (PadTarget.B, "MELEE", null), (PadTarget.LS, null, null) },
+    };
+
+    // Left-Handed mirrors bumpers, triggers, stick clicks and sticks everywhere; the bicycle also swaps Bell and Sprint.
+    static readonly Dictionary<string, (PadTarget T, string Tap, string Hold)[]> LeftHandedChanges = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Bicycle"] = new[] { (PadTarget.A, "BELL", (string)null), (PadTarget.RS, "SPRINT", null) },
+    };
+
+    static PadTarget Mirror(PadTarget t) => t switch
+    {
+        PadTarget.LB => PadTarget.RB, PadTarget.RB => PadTarget.LB, PadTarget.LT => PadTarget.RT, PadTarget.RT => PadTarget.LT,
+        PadTarget.LS => PadTarget.RS, PadTarget.RS => PadTarget.LS, PadTarget.LStickUp => PadTarget.RStickUp, PadTarget.RStickUp => PadTarget.LStickUp,
+        _ => t
+    };
+
+    static bool IsOnFoot(string scenario) => string.IsNullOrEmpty(scenario) || scenario.Equals("On Foot", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The game's button labels for a scheme in a scenario, in callout order (left side, then right side).</summary>
+    public static CalloutSpec[] CalloutsFor(GtaLayoutId scheme, string scenario)
+    {
+        // ★ re-B.U.N.S is a keyboard preset for the game's Default scheme: it shows Default's labels
+        var gameScheme = scheme is GtaLayoutId.ReBuns or GtaLayoutId.Custom ? GtaLayoutId.Default : scheme;
+        if (IsOnFoot(scenario) || !DefaultScenarioCallouts.TryGetValue(scenario, out var def))
+            return (GtaLayouts.FirstOrDefault(x => x.Id == gameScheme) ?? GtaLayouts[1]).Callouts;
+
+        var list = def.Select(c => S(gameScheme == GtaLayoutId.LeftHanded ? Mirror(c.Target) : c.Target, c.TapLabel, c.HoldLabel)).ToList();
+        var changes = gameScheme switch
+        {
+            GtaLayoutId.Classic => ClassicChanges,
+            GtaLayoutId.LeftHanded => LeftHandedChanges,
+            _ => null
+        };
+        if (changes != null && changes.TryGetValue(scenario, out var edits))
+            foreach (var (t, tap, hold) in edits)
+            {
+                list.RemoveAll(c => c.Target == t);
+                if (tap != null || hold != null) list.Add(S(t, tap, hold));
+            }
+        return list.OrderBy(c => Array.IndexOf(CalloutOrder, c.Target)).ToArray();
+    }
+
     public static string Folder
     {
         get
@@ -396,13 +691,54 @@ public class Profile
         }
     }
 
-    public string FilePath => Path.Combine(Folder, string.Join("_", Name.Split(Path.GetInvalidFileNameChars())) + ".json");
+    /// <summary>The file this profile was loaded from / last saved to. Saving and deleting use it, so a profile whose
+    /// file name doesn't match its name (e.g. renamed in Explorer) still saves back to its own file.</summary>
+    [JsonIgnore] public string SourceFile { get; set; }
 
-    public void Save() => File.WriteAllText(FilePath, JsonSerializer.Serialize(this, Json));
+    /// <summary>Where a profile with this name is saved when it has no file yet (new, cloned, imported, renamed).</summary>
+    public string NameFilePath => Path.Combine(Folder, string.Join("_", Name.Split(Path.GetInvalidFileNameChars())) + ".json");
 
-    public static Profile Load(string path) => JsonSerializer.Deserialize<Profile>(File.ReadAllText(path), Json);
+    public string FilePath => SourceFile ?? NameFilePath;
+
+    public void Save()
+    {
+        var path = FilePath;
+        File.WriteAllText(path, JsonSerializer.Serialize(this, Json));
+        SourceFile = path;
+    }
+
+    public static Profile Load(string path)
+    {
+        var p = JsonSerializer.Deserialize<Profile>(File.ReadAllText(path), Json);
+        if (p != null) p.SourceFile = path;
+        return p;
+    }
 
     public Profile Clone() => JsonSerializer.Deserialize<Profile>(JsonSerializer.Serialize(this, Json), Json);
+
+    // ---- Sharing: a .rebuns file is the profile as readable JSON ----
+    public string ToShareFile() => JsonSerializer.Serialize(this, Json);
+
+    /// <summary>Reads a shared .rebuns / .json profile. Throws a readable error for anything else.</summary>
+    public static Profile FromShared(string text)
+    {
+        text = (text ?? "").Trim();
+        if (!text.StartsWith("{")) throw new InvalidDataException("That file isn't a re-B.U.N.S profile.");
+
+        Profile p;
+        try { p = JsonSerializer.Deserialize<Profile>(text, Json); }
+        catch (Exception ex) { throw new InvalidDataException("The profile file couldn't be read: " + ex.Message); }
+        p?.Bindings?.RemoveAll(b => b == null);
+        if (p == null || p.Bindings == null || p.Bindings.Count == 0) throw new InvalidDataException("The profile file has no bindings.");
+        p.Mouse ??= new();
+        p.Processes ??= new();
+        if (string.IsNullOrWhiteSpace(p.Name)) p.Name = "Shared Profile";
+        // a shared copy is its own profile: it must not replace (or be refreshed as) one of the built-in schemes,
+        // but it keeps that scheme's labels
+        if (p.BaseLayout == GtaLayoutId.Custom) p.BaseLayout = p.LayoutId;
+        p.LayoutId = GtaLayoutId.Custom;
+        return p;
+    }
 
     public static List<Profile> LoadAll()
     {
@@ -435,13 +771,30 @@ public class Profile
                 // Built-in preset saved by an older version: refresh its bindings (keeps the user's
                 // mouse tuning, controller type, processes and options).
                 var builtIn = GtaLayouts.FirstOrDefault(x => x.Id == p.LayoutId);
+                bool dirty = false;
                 if (builtIn != null && p.PresetVersion < CurrentPresetVersion &&
                     string.Equals(p.Name, builtIn.ProfileName, StringComparison.OrdinalIgnoreCase))
                 {
-                    p.Bindings = CreateGta6Preset(p.LayoutId).Bindings;
+                    if (p.PresetVersion < RebuildBelowPresetVersion) p.Bindings = CreateGta6Preset(p.LayoutId).Bindings;
                     p.PresetVersion = CurrentPresetVersion;
-                    try { p.Save(); } catch { }
+                    dirty = true;
                 }
+                dirty |= p.AddFocusBindOnce(); // keeps the user's own edits: only adds Caps = Focus
+                if (p.LayoutId == GtaLayoutId.Custom && p.BaseLayout == GtaLayoutId.Custom && p.Bindings.Count > 0)
+                {
+                    p.BaseLayout = p.GuessBaseLayout(); // custom profiles from before BaseLayout existed
+                    dirty = true;
+                }
+                dirty |= p.ApplyFixes(); // after the scheme is known (Headlights differ in Classic)
+                // two files holding the same name (e.g. one copied or renamed in Explorer): keep both, tell them apart
+                if (list.Any(x => string.Equals(x.Name, p.Name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var baseName = p.Name; int n = 2;
+                    while (list.Any(x => string.Equals(x.Name, p.Name, StringComparison.OrdinalIgnoreCase))) p.Name = $"{baseName} ({n++})";
+                    if (p.LayoutId != GtaLayoutId.Custom) { p.BaseLayout = p.LayoutId; p.LayoutId = GtaLayoutId.Custom; } // only one copy can be the built-in scheme
+                    dirty = true;
+                }
+                if (dirty) try { p.Save(); } catch { }
                 list.Add(p);
             }
             catch { }
@@ -474,6 +827,8 @@ public class Profile
             Name = info.ProfileName,
             LayoutId = info.Id,
             PresetVersion = CurrentPresetVersion,
+            FocusBindAdded = true,
+            FixLevel = CurrentFixLevel,
             Processes = { "Greenlight.exe", "XboxPcApp.exe", "GameBar.exe", "chrome.exe", "msedge.exe", "brave.exe", "GTA6.exe", "PlayGTA6.exe" },
         };
         void B(string k, PadTarget t, string n = "", KeyActivator act = KeyActivator.Regular, BindMode mode = BindMode.Hold, string sc = "All") =>
@@ -503,6 +858,7 @@ public class Profile
             B("T",           PadTarget.DRight,      "Detonate / Partner Menu (D-Right)", sc: "All");
             B("Down",        PadTarget.DDown,       "Objective / Quick Nav (D-Down)", sc: "All");
             B("Z",           PadTarget.DDown,       "Objective / Quick Nav (D-Down)", sc: "All");
+            B("Capital",     PadTarget.Focus,       "FOCUS (L3 + R3)", sc: "All");
 
             // On Foot Scenario
             B("Tab",         PadTarget.LB,          "Weapon Wheel / Holster (LB)", sc: "On Foot");
@@ -530,12 +886,13 @@ public class Profile
             B("S",           PadTarget.LT,          "Brake / Reverse (LT)", sc: "Land / Water Vehicles");
             B("A",           PadTarget.LStickLeft,  "Steer Left (LS Left)", sc: "Land / Water Vehicles");
             B("D",           PadTarget.LStickRight, "Steer Right (LS Right)", sc: "Land / Water Vehicles");
-            B("Space",       PadTarget.RB,          "Handbrake (RB)", sc: "Land / Water Vehicles");
+            B("Space",       PadTarget.A,           "Handbrake (A)", sc: "Land / Water Vehicles");
+            B("LShiftKey",   PadTarget.B,           "Headlights (B)", sc: "Land / Water Vehicles");
             B("E",           PadTarget.LS,          "Horn / Siren (L3)", sc: "Land / Water Vehicles");
             B("Q",           PadTarget.DLeft,       "Next Radio Station", sc: "Land / Water Vehicles");
             // LT is the brake in a vehicle, so aiming can't live there (right-click used to brake the car).
             B("Mouse2",      PadTarget.LB,          "Drive-by Aim (LB)", sc: "Land / Water Vehicles");
-            B("Mouse1",      PadTarget.RB,          "Drive-by Shoot (RB while aiming)", sc: "Land / Water Vehicles");
+            B("Mouse1",      PadTarget.RB,          "Shoot (RB)", sc: "Land / Water Vehicles");
             B("F",           PadTarget.Y,           "Exit Vehicle (Y)", sc: "Land / Water Vehicles");
             B("C",           PadTarget.RS,          "Look Behind (R3)", sc: "Land / Water Vehicles");
 
@@ -557,6 +914,8 @@ public class Profile
             B("Q",           PadTarget.LB,          "Cover / Peek (LB)", sc: "Aiming");
             B("Space",       PadTarget.A,           "Combat Roll (A)", sc: "Aiming");
 
+            p.Bindings.AddRange(AircraftBinds(GtaLayoutId.Default));
+            p.Bindings.AddRange(BicycleBinds(GtaLayoutId.Default)); // the preset plays on the game's Default scheme
             return p;
         }
 
@@ -576,6 +935,7 @@ public class Profile
         B("Z", PadTarget.DDown, "Tap: OBJECTIVE / MINIMAP · Hold: QUICK NAVIGATION");
         B("Right", PadTarget.DRight, "Tap: DETONATE EXPLOSIVES · Hold: PARTNER MENU");
         B("T", PadTarget.DRight, "Tap: DETONATE EXPLOSIVES · Hold: PARTNER MENU");
+        B("Capital", PadTarget.Focus, "FOCUS (L3 + R3)");
 
         switch (id)
         {
@@ -653,11 +1013,14 @@ public class Profile
                 AddVehicle(PadTarget.LT, PadTarget.RT, PadTarget.RStickLeft, PadTarget.RStickRight, PadTarget.LB, PadTarget.RB, PadTarget.RS, PadTarget.LS);
                 break;
         }
+        p.Bindings.AddRange(AircraftBinds(id));
+        p.Bindings.AddRange(BicycleBinds(id));
         return p;
 
         // Vehicle scenario (F2). These override the on-foot "All" bindings for the same keys only
         // while driving, so W/S become gas/brake instead of pushing the stick.
-        void AddVehicle(PadTarget gas, PadTarget brake, PadTarget steerL, PadTarget steerR, PadTarget handbrake, PadTarget aim, PadTarget horn, PadTarget lookBehind)
+        // the game's vehicle controls: handbrake is A in every scheme; shoot is RB (LB in Left-Handed)
+        void AddVehicle(PadTarget gas, PadTarget brake, PadTarget steerL, PadTarget steerR, PadTarget shoot, PadTarget aim, PadTarget horn, PadTarget lookBehind)
         {
             const string V = "Land / Water Vehicles";
             string n(PadTarget t) => InputNames.ShortTarget(t);
@@ -665,12 +1028,13 @@ public class Profile
             B("S", brake, $"Brake / Reverse ({n(brake)})", sc: V);
             B("A", steerL, $"Steer Left ({n(steerL)})", sc: V);
             B("D", steerR, $"Steer Right ({n(steerR)})", sc: V);
-            B("Space", handbrake, $"Handbrake ({n(handbrake)})", sc: V);
+            B("Space", PadTarget.A, "Handbrake (A)", sc: V);
+            B("LShiftKey", HeadlightsButton(id), $"Headlights ({n(HeadlightsButton(id))})", sc: V);
             B("E", horn, $"Horn ({n(horn)})", sc: V);
             B("F", PadTarget.Y, "Exit Vehicle (Y)", sc: V);
             B("C", lookBehind, $"Look Behind ({n(lookBehind)})", sc: V);
             B("Mouse2", aim, $"Drive-by Aim ({n(aim)})", sc: V);
-            B("Mouse1", handbrake, $"Drive-by Shoot ({n(handbrake)} while aiming)", sc: V);
+            B("Mouse1", shoot, $"Shoot ({n(shoot)})", sc: V);
             B("Q", PadTarget.DLeft, "Radio Station (D-Left)", sc: V);
         }
     }

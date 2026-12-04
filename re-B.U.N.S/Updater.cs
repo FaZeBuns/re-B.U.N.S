@@ -12,7 +12,8 @@ namespace ReBuns;
 
 public class AppSettings
 {
-    public string GitHubRepo { get; set; } = "FaZeBuns/re-B.U.N.S";
+    public const string DefaultGitHubRepo = "OGShotz/re-B.U.N.S";
+    public string GitHubRepo { get; set; } = DefaultGitHubRepo;
     public string GitHubToken { get; set; } = "";
     public bool AutoCheckUpdates { get; set; } = true;
     public bool HasCompletedInitialSetup { get; set; } = false;
@@ -22,8 +23,76 @@ public class AppSettings
     public string LastSelectedProfile { get; set; } = "";
     public ControllerType ControllerType { get; set; } = ControllerType.Xbox;
     public int LockMonitorIndex { get; set; } = -1; // -1 = Auto (active monitor with cursor), 0..N = specific monitor
-    public bool AutoSwitchVehicleOnF { get; set; } = false;
     public bool AutoSwitchAimOnRightClick { get; set; } = false;
+
+    // Remappable global hotkeys (InputNames key names; empty = disabled)
+    public string HotkeyOnFoot { get; set; } = "F1";
+    public string HotkeyVehicles { get; set; } = "F2";
+    public string HotkeyMelee { get; set; } = "F3";
+    public string HotkeyAiming { get; set; } = "F4";
+    public string HotkeyBicycle { get; set; } = "F5";
+    public string HotkeyAircraft { get; set; } = "F6";
+    /// <summary>Monitor for the play.xbox window (Screen.DeviceName, e.g. \\.\DISPLAY2); empty = the main monitor.</summary>
+    public string PlayMonitorDevice { get; set; } = "";
+    public string HotkeyLock { get; set; } = "Oemtilde";
+    // Back-compat only: true until the user picks/clears a lock key (then the lock key fully replaces backtick + Win)
+    public bool LockAlsoWindowsKey { get; set; } = true;
+    public string HotkeyStop { get; set; } = "Back";
+    public bool StopRequiresCtrlAlt { get; set; } = true;
+    // Held: the mouse places the stick like a thumb and it stays there (hold down for hotwiring, circle for the key cloner)
+    public string HotkeyStickHold { get; set; } = "Mouse4";
+
+    // Button prompt overlay (draws the mapped key on top of on-screen controller prompts)
+    public bool OverlayEnabled { get; set; } = false;
+    public string OverlayTargetProcess { get; set; } = ""; // "" = the screen the mouse is locked to
+    public string OverlayTargetTitle { get; set; } = "";   // prefer the window of that app whose title contains this (e.g. "xbox")
+    public double LabelLeadMs { get; set; } = 35;      // how far ahead of the last picture the label aims (ms)
+    public double LabelStiffness { get; set; } = 13;   // spring stiffness x100: higher = tracks closer, shakes more
+    public bool StreamSharpenEnhanced { get; set; } = true; // edge-aware (AMD CAS, WebGL) sharpening instead of the simple filter; costs about one frame of delay
+    // Driving feel (land / water vehicles): 0 = off (keys are instant, like before)
+    public bool AutoTurnSignals { get; set; }
+    public double SteerRampMs { get; set; } = 0;     // time for A/D to reach full lock
+    public double SteerCenterMs { get; set; } = 0;   // time to ease back to straight when no steering key is held
+    public double ThrottleRampMs { get; set; } = 0;  // time for the gas key to reach full throttle
+    public double TapPulseMs { get; set; } = 90;     // length of a "tap" binding's controller press (handbrake taps, etc.)
+    // Label look
+    public string LabelTheme { get; set; } = "Light";   // Light / Dark / Pink / Amber
+    public string LabelFont { get; set; } = "Segoe UI";
+    public double LabelScale { get; set; } = 100;       // % of the icon's size
+    public double LabelOpacity { get; set; } = 100;     // %
+    public bool LabelMinimal { get; set; } = false;     // stop labelling prompts you have seen long enough
+    public double LabelLearnedSeconds { get; set; } = 90;
+    public Dictionary<string, double> LabelSeen { get; set; } = new();
+    [System.Text.Json.Serialization.JsonIgnore] public string LabelLookSig => $"{LabelTheme}|{LabelFont}|{LabelScale}|{LabelOpacity}";
+    public bool StreamStats { get; set; } = false;       // frame-rate / dropped-frame readout on the Xbox window
+    public double RecoilPull { get; set; } = 0;          // % of full stick pulled down on the look stick while firing
+    public bool StreamAutoSharpen { get; set; } = true;   // sharpen dark scenes less (compression noise shows there)
+    public double StreamBrightness { get; set; } = 0;     // -50..50 (%)
+    public double StreamContrast { get; set; } = 0;
+    public double StreamSaturation { get; set; } = 0;
+    public string StreamProfile { get; set; } = "None";   // None / Vivid / Night / Cinema
+    public double StreamSharpen { get; set; } = 0; // 0 = off; 0..100 sharpening on the play.xbox video
+    public bool HideStreamStatsStrip { get; set; } = false; // paint over the stream-stats strip at the top of the play.xbox window (only when its stats overlay is on)
+    public bool AutoScenarioFromPicture { get; set; } = false; // switch On Foot <-> Vehicles with the image classifier (VehicleClassifier)
+    public bool RecordScenarioSamples { get; set; } = false; // save ~1 frame/s per scenario (classifier training data)
+    public bool WeaponWheelKeys { get; set; } = false;      // number keys 1-8 pick a Loadout wheel slot
+    public int WeaponWheelHoldMs { get; set; } = 700;       // how long the wheel button is held (opens the Loadout)
+    public string[] WeaponWheelSlotKeys { get; set; } = DefaultWheelKeys(); // keys for Loadout slots 1-8 (1 = top, clockwise)
+    public static string[] DefaultWheelKeys() => new[] { "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8" };
+    public int BundledIconsVersion { get; set; } // last built-in prompt-icon set installed (PromptIconStore.BundledVersion)
+    public double OverlayMatchScore { get; set; } = 0.70; // masked full-res score needed to show a label (was OverlayThreshold 0.82, unmasked half-res)
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HotkeysAreDefault =>
+        HotkeyOnFoot == "F1" && HotkeyVehicles == "F2" && HotkeyMelee == "F3" && HotkeyAiming == "F4" && HotkeyBicycle == "F5" && HotkeyAircraft == "F6" &&
+        HotkeyLock == "Oemtilde" && LockAlsoWindowsKey && HotkeyStop == "Back" && StopRequiresCtrlAlt && HotkeyStickHold == "Mouse4";
+
+    public void ResetHotkeys()
+    {
+        HotkeyOnFoot = "F1"; HotkeyVehicles = "F2"; HotkeyMelee = "F3"; HotkeyAiming = "F4"; HotkeyBicycle = "F5"; HotkeyAircraft = "F6";
+        HotkeyLock = "Oemtilde"; LockAlsoWindowsKey = true; HotkeyStop = "Back"; StopRequiresCtrlAlt = true; HotkeyStickHold = "Mouse4";
+        WeaponWheelSlotKeys = DefaultWheelKeys();
+    }
 
     static string FilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
@@ -38,8 +107,7 @@ public class AppSettings
             if (File.Exists(FilePath))
             {
                 var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
-                if (string.Equals(s.GitHubRepo, "FaZeBuns/re-B.U.N.S", StringComparison.OrdinalIgnoreCase))
-                    s.GitHubRepo = "FaZeBuns/re-B.U.N.S";
+                s.GitHubRepo = ResolveUpdateRepository(s.GitHubRepo);
                 return s;
             }
         }
@@ -52,10 +120,16 @@ public class AppSettings
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+            string json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(FilePath, json);
         }
         catch { }
     }
+
+    // Migrate the old built-in source while preserving explicitly configured forks.
+    public static string ResolveUpdateRepository(string repo) =>
+        string.IsNullOrWhiteSpace(repo) || string.Equals(repo.Trim(), "FaZeBuns/re-B.U.N.S", StringComparison.OrdinalIgnoreCase)
+            ? DefaultGitHubRepo : repo.Trim();
 }
 
 public class ReleaseInfo
@@ -74,8 +148,14 @@ public class ReleaseInfo
 
 public static class Updater
 {
+    const string SharedPlaySuffix = "-shared-play-preview";
+
     public static Version CurrentVersion =>
         Assembly.GetExecutingAssembly().GetName().Version ?? new Version(1, 0, 0);
+
+    internal static bool IsSharedPlayPreview =>
+        Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+            .InformationalVersion.StartsWith(CurrentVersion + SharedPlaySuffix, StringComparison.OrdinalIgnoreCase) == true;
 
     public static string CurrentVersionString =>
         CurrentVersion.Revision > 0
@@ -113,19 +193,23 @@ public static class Updater
         var clean = tag.Trim().TrimStart('v', 'V');
         int dash = clean.IndexOf('-');
         if (dash > 0) clean = clean[..dash];
-        return Version.TryParse(clean, out var v) ? new Version(v.Major, v.Minor, Math.Max(0, v.Build)) : new Version(0, 0, 0);
+        // Keep the 4th part: "v1.6.7.2" must compare newer than the running 1.6.7.1.
+        return Version.TryParse(clean, out var v) ? new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision)) : new Version(0, 0, 0);
     }
 
-    public static async Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckForUpdateAsync()
+    public static Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckForUpdateAsync() => CheckReleaseAsync(false);
+
+    internal static Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckForSharedPlayPreviewAsync() => CheckReleaseAsync(true);
+
+    static async Task<(ReleaseInfo Release, bool IsNewer, string Error)> CheckReleaseAsync(bool preview)
     {
         try
         {
-            string repo = AppSettings.Instance.GitHubRepo;
-            if (string.IsNullOrWhiteSpace(repo) || repo.Equals("FaZeBuns/re-B.U.N.S", StringComparison.OrdinalIgnoreCase))
-                repo = "FaZeBuns/re-B.U.N.S";
+            string repo = AppSettings.ResolveUpdateRepository(AppSettings.Instance.GitHubRepo);
 
             using var http = CreateClient();
-            var resp = await http.GetAsync($"https://api.github.com/repos/{repo}/releases/latest");
+            string path = preview ? "releases?per_page=100" : "releases/latest";
+            using var resp = await http.GetAsync($"https://api.github.com/repos/{repo}/{path}");
             if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
                 return (null, false, "No published releases found on GitHub yet.");
             if (!resp.IsSuccessStatusCode)
@@ -133,46 +217,68 @@ public static class Updater
 
             var json = await resp.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-
-            string tag = root.TryGetProperty("tag_name", out var tn) ? tn.GetString() ?? "" : "";
-            var rawRemote = ParseVersionTag(tag);
-            var remoteVer = new Version(rawRemote.Major, rawRemote.Minor, Math.Max(0, rawRemote.Build), Math.Max(0, rawRemote.Revision));
-            var localVer = new Version(CurrentVersion.Major, CurrentVersion.Minor, Math.Max(0, CurrentVersion.Build), Math.Max(0, CurrentVersion.Revision));
-
-            var info = new ReleaseInfo
-            {
-                TagName = tag,
-                Version = remoteVer,
-                Title = root.TryGetProperty("name", out var nm) && !string.IsNullOrWhiteSpace(nm.GetString()) ? nm.GetString()! : tag,
-                Notes = root.TryGetProperty("body", out var bd) ? bd.GetString() ?? "" : "",
-                PublishedAt = root.TryGetProperty("published_at", out var pa) ? pa.GetString() ?? "" : "",
-                HtmlUrl = root.TryGetProperty("html_url", out var hu) ? hu.GetString() ?? "" : ""
-            };
-
-            if (root.TryGetProperty("assets", out var assets))
-            {
-                foreach (var a in assets.EnumerateArray())
-                {
-                    string aname = a.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
-                    if (!aname.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
-                    bool isMainExe = aname.Equals("re-BUNS.exe", StringComparison.OrdinalIgnoreCase);
-                    if (string.IsNullOrEmpty(info.AssetName) || isMainExe)
-                    {
-                        info.AssetName = aname;
-                        info.AssetApiUrl = a.TryGetProperty("url", out var u) ? u.GetString() ?? "" : "";
-                        info.AssetBrowserUrl = a.TryGetProperty("browser_download_url", out var bu) ? bu.GetString() ?? "" : "";
-                        info.AssetSize = a.TryGetProperty("size", out var sz) ? sz.GetInt64() : 0;
-                    }
-                }
-            }
-
-            return (info, remoteVer > localVer, null);
+            var info = preview ? SelectSharedPlayPreview(doc.RootElement) : ReadRelease(doc.RootElement);
+            if (info == null) return (null, false, "No Windows Shared Play preview is available from this update source.");
+            var local = CurrentVersion;
+            var localVersion = new Version(local.Major, local.Minor, Math.Max(0, local.Build), Math.Max(0, local.Revision));
+            return (info, info.Version > localVersion, null);
         }
         catch (Exception ex)
         {
             return (null, false, ex.Message);
         }
+    }
+
+    internal static ReleaseInfo SelectSharedPlayPreview(JsonElement releases)
+    {
+        ReleaseInfo latest = null;
+        foreach (var release in releases.EnumerateArray())
+        {
+            if (!release.TryGetProperty("prerelease", out var prerelease) || prerelease.ValueKind != JsonValueKind.True ||
+                release.TryGetProperty("draft", out var draft) && draft.ValueKind == JsonValueKind.True ||
+                !release.TryGetProperty("tag_name", out var tagName) || tagName.GetString() is not { } tag ||
+                !tag.EndsWith(SharedPlaySuffix, StringComparison.OrdinalIgnoreCase) ||
+                !Version.TryParse(tag[..^SharedPlaySuffix.Length].TrimStart('v', 'V'), out var version) || version.Revision < 0) continue;
+            var info = ReadRelease(release, requireAppAsset: true);
+            if (!string.IsNullOrEmpty(info.AssetName) && info.AssetSize > 0 && (latest == null || info.Version > latest.Version))
+                latest = info;
+        }
+        return latest;
+    }
+
+    static ReleaseInfo ReadRelease(JsonElement root, bool requireAppAsset = false)
+    {
+        string GetString(JsonElement obj, string property) =>
+            obj.TryGetProperty(property, out var value) ? value.GetString() ?? "" : "";
+        string tag = GetString(root, "tag_name");
+        var version = ParseVersionTag(tag);
+        string title = GetString(root, "name");
+        var info = new ReleaseInfo
+        {
+            TagName = tag,
+            Version = new Version(version.Major, version.Minor, Math.Max(0, version.Build), Math.Max(0, version.Revision)),
+            Title = string.IsNullOrWhiteSpace(title) ? tag : title,
+            Notes = GetString(root, "body"),
+            PublishedAt = GetString(root, "published_at"),
+            HtmlUrl = GetString(root, "html_url")
+        };
+        if (!root.TryGetProperty("assets", out var assets)) return info;
+        foreach (var asset in assets.EnumerateArray())
+        {
+            string name = GetString(asset, "name");
+            bool isApp = name.Equals("re-BUNS.exe", StringComparison.OrdinalIgnoreCase);
+            if (!isApp && (requireAppAsset || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))) continue;
+            if (!isApp && !string.IsNullOrEmpty(info.AssetName)) continue;
+            string apiUrl = GetString(asset, "url");
+            string browserUrl = GetString(asset, "browser_download_url");
+            if (requireAppAsset && (apiUrl.Length == 0 && browserUrl.Length == 0 || GetString(asset, "state") != "uploaded")) continue;
+            info.AssetName = name;
+            info.AssetApiUrl = apiUrl;
+            info.AssetBrowserUrl = browserUrl;
+            info.AssetSize = asset.TryGetProperty("size", out var size) ? size.GetInt64() : 0;
+            if (isApp) break;
+        }
+        return info;
     }
 
     public static async Task DownloadAndInstallUpdateAsync(ReleaseInfo rel, Action<double, string> onProgress)

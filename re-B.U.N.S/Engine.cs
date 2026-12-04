@@ -34,7 +34,23 @@ public static class InputNames
         _ => ((Keys)code).ToString()
     };
 
-    public static string Pretty(string name) => name switch
+    // Windows has two names for each punctuation key (Oem3 = Oemtilde, Oem1 = OemSemicolon ...): name them by key code
+    static string OemSymbol(int code) => code switch
+    {
+        186 => ";", 187 => "=", 188 => ",", 189 => "-", 190 => ".", 191 => "/", 192 => "`",
+        219 => "[", 220 => "\\", 221 => "]", 222 => "'", 226 => "\\", _ => null
+    };
+
+    /// <summary>True when two input names are the same physical key (e.g. "Oem3" and "Oemtilde").</summary>
+    public static bool SameKey(string a, string b)
+    {
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        int ca = ToCode(a);
+        return ca > 0 && ca == ToCode(b);
+    }
+
+    public static string Pretty(string name) =>
+        name != null && name.StartsWith("Oem", StringComparison.OrdinalIgnoreCase) && OemSymbol(ToCode(name)) is { } sym ? sym : name switch
     {
         "Mouse1" => "L-Click", "Mouse2" => "R-Click", "Mouse3" => "M-Click",
         "Mouse4" => "Mouse 4", "Mouse5" => "Mouse 5", "WheelUp" => "Wheel ↑", "WheelDown" => "Wheel ↓",
@@ -68,6 +84,7 @@ public static class InputNames
                 PadTarget.LStickUp => "L3↑", PadTarget.LStickDown => "L3↓", PadTarget.LStickLeft => "L3←", PadTarget.LStickRight => "L3→",
                 PadTarget.RStickUp => "R3↑", PadTarget.RStickDown => "R3↓", PadTarget.RStickLeft => "R3←", PadTarget.RStickRight => "R3→",
                 PadTarget.DUp => "D↑", PadTarget.DDown => "D↓", PadTarget.DLeft => "D←", PadTarget.DRight => "D→",
+                PadTarget.Focus => "L3+R3",
                 _ => t.ToString()
             };
         }
@@ -76,6 +93,7 @@ public static class InputNames
             PadTarget.LStickUp => "LS↑", PadTarget.LStickDown => "LS↓", PadTarget.LStickLeft => "LS←", PadTarget.LStickRight => "LS→",
             PadTarget.RStickUp => "RS↑", PadTarget.RStickDown => "RS↓", PadTarget.RStickLeft => "RS←", PadTarget.RStickRight => "RS→",
             PadTarget.DUp => "D↑", PadTarget.DDown => "D↓", PadTarget.DLeft => "D←", PadTarget.DRight => "D→",
+            PadTarget.Focus => "L3+R3",
             _ => t.ToString()
         };
     }
@@ -108,6 +126,8 @@ public sealed class Engine : IDisposable
     public string Error { get; private set; }
     public string ForegroundProcess { get; private set; } = "";
     public event Action StateChanged;
+    /// <summary>Physical-pixel bounds of the monitor the mouse was locked to (set by SetLocked(true)).</summary>
+    public System.Drawing.Rectangle LockedMonitorBounds { get; private set; }
     public volatile Action<string> Capture;
 
     Profile _profile;
@@ -136,6 +156,24 @@ public sealed class Engine : IDisposable
     bool _aimSwitchedFromOnFoot;
     public string CurrentScenario { get; set; } = "On Foot";
 
+    /// <summary>
+    /// Set by the HUD check while a wanted level pauses minimap switching: F in the Vehicles scenario can only be
+    /// "exit vehicle" (safes are cracked on foot), so it switches to On Foot.
+    /// </summary>
+
+    /// <summary>Switch scenario from outside the input hooks (e.g. HUD-based auto switching); thread-safe like the hotkeys.</summary>
+    long _lastEnterExitMs;
+    /// <summary>Tick count of the last F (Enter / Exit Vehicle) press while the pad is active, 0 if none.</summary>
+    public long LastEnterExitMs => Volatile.Read(ref _lastEnterExitMs);
+
+    public void SetScenario(string scenario)
+    {
+        if (string.Equals(CurrentScenario, scenario, StringComparison.OrdinalIgnoreCase)) return;
+        _aimSwitchedFromOnFoot = false;
+        CurrentScenario = scenario;
+        StateChanged?.Invoke();
+    }
+
     Thread _hookThread, _tickThread;
     uint _hookThreadId;
     IntPtr _kbHook, _msHook;
@@ -153,10 +191,54 @@ public sealed class Engine : IDisposable
 
     public Engine()
     {
+        ReloadHotkeys();
         _kbProc = KbHook;
         _msProc = MsHook;
         _hookThread = new Thread(HookLoop) { IsBackground = true, Name = "re-B.U.N.S hooks", Priority = ThreadPriority.Highest };
         _hookThread.Start();
+    }
+
+    // Cached hotkey VK codes (0 = disabled)
+    volatile int _hkOnFoot, _hkVehicles, _hkMelee, _hkAiming, _hkBicycle, _hkAircraft, _hkLock, _hkStop, _hkHold;
+    volatile bool _stickHold; // stick-hold key is down: the mouse places the stick and it stays there
+
+    // ---- Weapon wheel number keys: 1-8 = Loadout slot (hold the wheel button, push the stick toward the slot, release) ----
+    volatile int _wheelSlot = -1;   // slot being selected (0-7), -1 = none
+    long _wheelStart;               // TickCount64 when its key was pressed
+    /// <summary>Loadout wheel slot directions (degrees clockwise from up), measured on the game's wheel: 1 = top, clockwise.</summary>
+    static readonly double[] WheelSlotDeg = { 0, 56, 90, 126, 180, 234, 270, 304 };
+    // The stick only moves once the wheel is open (it opens partway into the hold); pushing it earlier turned the camera.
+    const int WheelStickLeadMs = 300, WheelStickMinMs = 300, WheelStickAfterMs = 150;
+    readonly int[] _hkWheel = new int[8]; // key codes for Loadout slots 1-8 (0 = none)
+    volatile bool _hkLockWin, _hkLockTilde, _hkStopCtrlAlt;
+
+    static int HotkeyCode(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return 0;
+        int c = InputNames.ToCode(name);
+        return c > 6 && c < 0x100 ? c : 0;
+    }
+
+    public void ReloadHotkeys()
+    {
+        var s = AppSettings.Instance;
+        _hkOnFoot = HotkeyCode(s.HotkeyOnFoot);
+        _hkVehicles = HotkeyCode(s.HotkeyVehicles);
+        _hkMelee = HotkeyCode(s.HotkeyMelee);
+        _hkAiming = HotkeyCode(s.HotkeyAiming);
+        _hkBicycle = HotkeyCode(s.HotkeyBicycle);
+        _hkAircraft = HotkeyCode(s.HotkeyAircraft);
+        _hkLock = HotkeyCode(s.HotkeyLock);
+        _hkLockTilde = InputNames.SameKey(s.HotkeyLock, "Oemtilde");
+        _hkLockWin = s.LockAlsoWindowsKey || _hkLock == 0x5B || _hkLock == 0x5C;
+        _hkStop = HotkeyCode(s.HotkeyStop);
+        _hkStopCtrlAlt = s.StopRequiresCtrlAlt;
+        var wk = s.WeaponWheelSlotKeys ?? AppSettings.DefaultWheelKeys();
+        for (int i = 0; i < _hkWheel.Length; i++) _hkWheel[i] = i < wk.Length ? HotkeyCode(wk[i]) : 0;
+        // Stick hold also accepts the middle / side mouse buttons (it's used together with the mouse)
+        int hold = string.IsNullOrWhiteSpace(s.HotkeyStickHold) ? 0 : InputNames.ToCode(s.HotkeyStickHold);
+        _hkHold = hold is > 3 and < 0x100 ? hold : 0;
+        if (_hkHold == 0) _stickHold = false;
     }
 
     public void SetProfile(Profile p)
@@ -169,7 +251,7 @@ public sealed class Engine : IDisposable
             foreach (var b in p.Bindings)
             {
                 int c = InputNames.ToCode(b.Input);
-                if (c <= 0 || b.Target == PadTarget.None) continue;
+                if (c <= 0 || b.Target is PadTarget.None or PadTarget.RStickRotate or PadTarget.RStickUpDown) continue;
                 list.Add(new CBind(c, b));
                 mapped[c] = true;
             }
@@ -242,6 +324,12 @@ public sealed class Engine : IDisposable
 
     public void ToggleLock() => SetLocked(!Locked);
 
+    /// <summary>When set (the play.xbox window is open), the mouse lock uses this monitor instead of the one under the cursor.</summary>
+    public System.Drawing.Rectangle? LockBoundsOverride { get; set; }
+
+    /// <summary>Releases the mouse (Locked = false) so the user can interact with the desktop.</summary>
+    public void Unlock() => SetLocked(false);
+
     void SetLocked(bool v)
     {
         if (v && !Running) v = false;
@@ -255,9 +343,12 @@ public sealed class Engine : IDisposable
             try
             {
                 var screens = System.Windows.Forms.Screen.AllScreens;
-                int monIdx = AppSettings.Instance.LockMonitorIndex;
+                const int monIdx = -1; // always the active monitor (the monitor picker was removed)
                 System.Drawing.Rectangle bounds;
-                if (monIdx >= 0 && monIdx < screens.Length)
+                var play = LockBoundsOverride; // the play.xbox window's monitor while it is open
+                if (play is { Width: > 0, Height: > 0 })
+                    bounds = play.Value;
+                else if (monIdx >= 0 && monIdx < screens.Length)
                     bounds = screens[monIdx].Bounds;
                 else if (screens.Length > 0)
                     bounds = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(_savedCursorPos.X, _savedCursorPos.Y)).Bounds;
@@ -266,6 +357,7 @@ public sealed class Engine : IDisposable
 
                 if (bounds.Width > 0 && bounds.Height > 0)
                 {
+                    LockedMonitorBounds = bounds;
                     cx = bounds.Left + bounds.Width / 2;
                     cy = bounds.Top + bounds.Height / 2;
                 }
@@ -273,7 +365,7 @@ public sealed class Engine : IDisposable
             catch
             {
                 int w = Native.GetSystemMetrics(0), h = Native.GetSystemMetrics(1);
-                if (w > 0 && h > 0) { cx = w / 2; cy = h / 2; }
+                if (w > 0 && h > 0) { cx = w / 2; cy = h / 2; LockedMonitorBounds = new System.Drawing.Rectangle(0, 0, w, h); }
             }
             _centerPt = new Native.POINT { X = cx, Y = cy };
             _lastPt = _centerPt;
@@ -291,6 +383,7 @@ public sealed class Engine : IDisposable
         Interlocked.Exchange(ref _accY, 0);
         Array.Clear(_down);
         Array.Clear(_isDoubleTapHold);
+        _stickHold = false;
         Locked = v;
         Native.SetSystemCursorHidden(Active);
         StateChanged?.Invoke();
@@ -342,6 +435,8 @@ public sealed class Engine : IDisposable
         bool isDown = msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN;
         int code = (int)k.vkCode & 0xFF;
         _rawDown[code] = isDown;
+        // F = Enter / Exit Vehicle: the vehicle detector decides quickly in the seconds after it
+        if (isDown && code == 0x46 && Running && Active) Volatile.Write(ref _lastEnterExitMs, Environment.TickCount64);
 
         if (isDown && Capture is { } cap)
         {
@@ -354,16 +449,36 @@ public sealed class Engine : IDisposable
         // Ctrl + Alt + Delete (or Ctrl + Alt + Backspace) stops the virtual pad completely
         bool ctrlDown = _rawDown[0xA2] || _rawDown[0xA3] || _rawDown[0x11];
         bool altDown = _rawDown[0xA4] || _rawDown[0xA5] || _rawDown[0x12];
-        if (Running && isDown && ctrlDown && altDown && (code == 0x2E || code == 0x08))
+        if (Running && isDown && ctrlDown && altDown && code == 0x2E)
         {
             ThreadPool.QueueUserWorkItem(_ => Stop());
             return Native.CallNextHookEx(_kbHook, n, w, l);
         }
-
-        // Windows key or Backtick (` / scanCode 0x29 under Esc on all keyboard layouts) = Pause / Play virtual pad controls
-        if (Running && ProcessOk && (code == 0x5B || code == 0x5C || code == 0xC0 || k.scanCode == 0x29))
+        int hkStop = _hkStop;
+        if (Running && isDown && hkStop != 0 && code == hkStop)
         {
-            var mode = _profile?.UnlockMode ?? UnlockMode.Toggle;
+            if (_hkStopCtrlAlt)
+            {
+                if (ctrlDown && altDown)
+                {
+                    ThreadPool.QueueUserWorkItem(_ => Stop());
+                    return Native.CallNextHookEx(_kbHook, n, w, l);
+                }
+            }
+            else
+            {
+                _swallowedDown[code] = true;
+                ThreadPool.QueueUserWorkItem(_ => Stop());
+                return (IntPtr)1;
+            }
+        }
+
+        // Configured lock key (default backtick; scanCode 0x29 is layout-independent) or Windows keys = Pause / Play virtual pad controls
+        int hkLock = _hkLock;
+        if (Running && ProcessOk && ((hkLock != 0 && code == hkLock) || (_hkLockTilde && k.scanCode == 0x29) ||
+            (_hkLockWin && (code == 0x5B || code == 0x5C))))
+        {
+            const UnlockMode mode = UnlockMode.Toggle; // tap to lock / unlock (the Hold option was removed)
             if (isDown && !_winHeld)
             {
                 _winHeld = true;
@@ -377,28 +492,38 @@ public sealed class Engine : IDisposable
             return (IntPtr)1;
         }
 
-        // Quick Scenario Switcher hotkeys: F1 (On Foot), F2 (Vehicles), F3 (Melee), F4 (Aiming)
+        // Weapon wheel: top-row 1-8 pick a Loadout slot (takes priority over bindings on those keys)
+        int wheelIdx = AppSettings.Instance.WeaponWheelKeys ? Array.IndexOf(_hkWheel, code) : -1;
+        if (wheelIdx >= 0 && code != 0 && (Active || _swallowedDown[code]))
+        {
+            if (isDown)
+            {
+                if (!_swallowedDown[code] && Active) { Volatile.Write(ref _wheelStart, Environment.TickCount64); _wheelSlot = wheelIdx; }
+                _swallowedDown[code] = true;
+            }
+            else _swallowedDown[code] = false;
+            return (IntPtr)1;
+        }
+
+        // Stick hold (keyboard key variant)
+        int hkHold = _hkHold;
+        if (hkHold != 0 && code == hkHold && (Active || _stickHold || _swallowedDown[code]))
+        {
+            if (isDown) { _stickHold = Active; _swallowedDown[code] = true; }
+            else { _stickHold = false; _swallowedDown[code] = false; }
+            return (IntPtr)1;
+        }
+
+        // Quick Scenario Switcher hotkeys: F1 (On Foot), F2 (Vehicles), F3 (Melee), F4 (Aiming), F5 (Bicycle), F6 (Aircraft)
         if (Active && isDown)
         {
-            if (code == 0x70) { _aimSwitchedFromOnFoot = false; CurrentScenario = "On Foot"; StateChanged?.Invoke(); return (IntPtr)1; }
-            if (code == 0x71) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Land / Water Vehicles"; StateChanged?.Invoke(); return (IntPtr)1; }
-            if (code == 0x72) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Melee"; StateChanged?.Invoke(); return (IntPtr)1; }
-            if (code == 0x73) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Aiming"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == _hkOnFoot) { _aimSwitchedFromOnFoot = false; CurrentScenario = "On Foot"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == _hkVehicles) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Land / Water Vehicles"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == _hkMelee) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Melee"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == _hkAiming) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Aiming"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == _hkBicycle) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Bicycle"; StateChanged?.Invoke(); return (IntPtr)1; }
+            if (code == _hkAircraft) { _aimSwitchedFromOnFoot = false; CurrentScenario = "Aircraft"; StateChanged?.Invoke(); return (IntPtr)1; }
 
-            // Optional: Auto-toggle On Foot <-> Vehicles when tapping F (Enter / Exit Vehicle)
-            if (code == 0x46 && !_down[code] && AppSettings.Instance.AutoSwitchVehicleOnF)
-            {
-                if (CurrentScenario.Equals("On Foot", StringComparison.OrdinalIgnoreCase))
-                {
-                    CurrentScenario = "Land / Water Vehicles";
-                    StateChanged?.Invoke();
-                }
-                else if (CurrentScenario.Equals("Land / Water Vehicles", StringComparison.OrdinalIgnoreCase))
-                {
-                    CurrentScenario = "On Foot";
-                    StateChanged?.Invoke();
-                }
-            }
         }
 
         if (!isDown && _swallowedDown[code])
@@ -414,7 +539,7 @@ public sealed class Engine : IDisposable
             if (isDown)
             {
                 if (mapped) RecordKeyDown(code);
-                if (mapped || (_profile?.BlockUnmappedKeys ?? false))
+                if (mapped) // unbound keys always reach the game (the "block unbound keys" option was removed)
                 {
                     _swallowedDown[code] = true;
                     return (IntPtr)1;
@@ -452,6 +577,15 @@ public sealed class Engine : IDisposable
             Capture = null;
             if (code < 0x100) _swallowedDown[code] = true;
             cap(InputNames.ToName(code));
+            return (IntPtr)1;
+        }
+
+        // Stick hold (mouse button variant, e.g. Mouse 4)
+        int hkHoldM = _hkHold;
+        if (hkHoldM != 0 && code == hkHoldM && down.HasValue && (Active || _stickHold || _swallowedDown[code]))
+        {
+            if (down.Value) { _stickHold = Active; _swallowedDown[code] = true; }
+            else { _stickHold = false; _swallowedDown[code] = false; }
             return (IntPtr)1;
         }
 
@@ -520,6 +654,11 @@ public sealed class Engine : IDisposable
         Native.timeBeginPeriod(1);
         var sw = Stopwatch.StartNew();
         double last = 0, vx = 0, vy = 0;
+        var mouseVel = new MouseVelocity();
+        double hx = 0, hy = 0; bool holding = false; // stick-hold position (unit circle)
+        double fcx = 0, fcy = 0;                      // flick carry: turn owed beyond full stick (stick-units x ms)
+        double steerX = 0, gasRt = 0;                 // eased steering / gas for the driving-feel settings
+        var turnSignals = new TurnSignals();
         long nextProcCheck = 0;
         try
         {
@@ -597,7 +736,7 @@ public sealed class Engine : IDisposable
                                 on = heldSignal || tick < _pulseUntil[i];
                                 break;
                             case BindMode.TapPulse:
-                                if (newEdge) _pulseUntil[i] = tick + 90;
+                                if (newEdge) _pulseUntil[i] = tick + (long)Math.Clamp(AppSettings.Instance.TapPulseMs, 20, 600);
                                 on = tick < _pulseUntil[i];
                                 break;
                             case BindMode.HoldPulse:
@@ -627,42 +766,94 @@ public sealed class Engine : IDisposable
                             case PadTarget.RStickDown: ry -= a; break;
                             case PadTarget.RStickLeft: rx -= a; break;
                             case PadTarget.RStickRight: rx += a; break;
+                            case PadTarget.Focus: btnMask |= (1u << (int)PadTarget.LS) | (1u << (int)PadTarget.RS); break;
                             default: btnMask |= 1u << (int)b.Target; break;
                         }
                     }
+                    // Driving feel: ease the steering and the gas in land / water vehicles (instant when the settings are 0).
+                    var ds = AppSettings.Instance;
+                    bool driving = CurrentScenario.Equals("Land / Water Vehicles", StringComparison.OrdinalIgnoreCase);
+                    if (driving && ds.AutoTurnSignals)
+                        btnMask |= turnSignals.Step(tick, p.SchemeId == GtaLayoutId.LeftHanded ? rx : lx, btnMask);
+                    else
+                        turnSignals = default;
+                    double dtc = Math.Min(dt, 50);
+                    if (driving && (ds.SteerRampMs > 0 || ds.SteerCenterMs > 0))
+                    {
+                        double target = Math.Clamp(lx, -1, 1);
+                        if (target != 0 && ds.SteerRampMs > 0) steerX = MoveToward(steerX, target, dtc / ds.SteerRampMs);
+                        else if (target == 0 && ds.SteerCenterMs > 0) steerX = MoveToward(steerX, 0, dtc / ds.SteerCenterMs);
+                        else steerX = target;
+                        lx = steerX;
+                    }
+                    else steerX = lx;
+                    if (driving && ds.ThrottleRampMs > 0 && rt > gasRt) gasRt = MoveToward(gasRt, rt, dtc / ds.ThrottleRampMs);
+                    else gasRt = rt;
+                    rt = gasRt;
                     Circle(ref lx, ref ly);
                     Circle(ref rx, ref ry);
                 }
+                else { steerX = 0; gasRt = 0; turnSignals = default; }
 
                 int dx = Interlocked.Exchange(ref _accX, 0), dy = Interlocked.Exchange(ref _accY, 0);
                 var ms = p.Mouse;
-                if (active && ms.Stick != MouseStick.None)
+                if (active && ms.Stick != MouseStick.None && _stickHold)
                 {
-                    // Exponential low-pass velocity filter (polling-rate independent for 125Hz–1000Hz mice)
-                    double tau = Math.Clamp(ms.SmoothingMs, 2.0, 40.0);
-                    double decay = Math.Exp(-dt / tau);
-                    vx = vx * decay + (dx / tau);
-                    vy = vy * decay + (dy / tau);
-
-                    // Crisp stop-cutoff so camera never floats/drifts after mouse stops moving
-                    long idleMs = tick - Volatile.Read(ref _lastMoveTick);
-                    if (dx == 0 && dy == 0 && idleMs > Math.Max(14, tau * 1.4))
-                    {
-                        vx *= 0.45;
-                        vy *= 0.45;
-                        if (Math.Abs(vx) < 0.015) vx = 0;
-                        if (Math.Abs(vy) < 0.015) vy = 0;
-                    }
+                    // Stick hold: the mouse moves the stick like a thumb and it STAYS there (no spring back to centre).
+                    // Hold down -> stays fully down (hotwiring); move in circles -> the stick rotates along its edge
+                    // (key cloner). Released -> back to centre and normal mouse look.
+                    if (!holding) { holding = true; hx = hy = 0; vx = vy = 0; fcx = fcy = 0; mouseVel.Reset(); }
+                    double gy = ms.InvertY ? dy : -dy;
+                    hx += dx / StickHoldCounts; hy += gy / StickHoldCounts;
+                    Circle(ref hx, ref hy);
+                    if (ms.Stick == MouseStick.Right) { rx = Math.Clamp(rx + hx, -1, 1); ry = Math.Clamp(ry + hy, -1, 1); Circle(ref rx, ref ry); }
+                    else { lx = Math.Clamp(lx + hx, -1, 1); ly = Math.Clamp(ly + hy, -1, 1); Circle(ref lx, ref ly); }
+                }
+                else if (active && ms.Stick != MouseStick.None)
+                {
+                    if (holding) { holding = false; hx = hy = 0; }
+                    // Mouse speed over a short rolling window (see MouseVelocity): low lag, no coasting after the
+                    // mouse stops, and the turn stays proportional to the distance moved.
+                    (vx, vy) = mouseVel.Step(now, dx, dy, ms.SmoothingMs);
 
                     double ix = vx * ms.SensitivityX / 60.0, iy = -vy * ms.SensitivityY / 60.0;
                     if (ms.InvertY) iy = -iy;
                     double mag = Math.Sqrt(ix * ix + iy * iy);
-                    if (mag > 0.003)
+                    // Turn intent u along (dx, dy): may exceed full stick (1) on fast flicks.
+                    double u = mag > 0.003 ? Math.Pow(mag, Math.Max(0.1, ms.Curve)) : 0;
+                    double ux = mag > 0.003 ? ix / mag * u : 0, uy = mag > 0.003 ? iy / mag * u : 0;
+                    double carryMax = Math.Clamp(ms.FlickCarryMs, 0, 1000);
+                    if (carryMax <= 0) { fcx = fcy = 0; }
+                    else
                     {
-                        double c = Math.Min(1, Math.Pow(Math.Min(mag, 1), Math.Max(0.1, ms.Curve)));
+                        // Flick carry: the part of a flick beyond full stick is owed and paid out while the request is below
+                        // full, so a fast flick still turns as far as the mouse moved (the game caps turn speed at full stick).
+                        double fc = Math.Sqrt(fcx * fcx + fcy * fcy);
+                        if (fc > 0 && u > 0.05 && (ux * fcx + uy * fcy) / (u * fc) < -0.3) { fcx = fcy = 0; fc = 0; } // reversed: cancel
+                        if (u > 1)
+                        {
+                            fcx += (ux - ux / u) * dt; fcy += (uy - uy / u) * dt;
+                            ux /= u; uy /= u; u = 1;
+                            fc = Math.Sqrt(fcx * fcx + fcy * fcy);
+                            if (fc > carryMax) { fcx *= carryMax / fc; fcy *= carryMax / fc; }
+                        }
+                        else if (fc > 0)
+                        {
+                            double take = Math.Min(1 - u, fc / Math.Max(dt, 0.25)); // stick units this tick
+                            double px = fcx / fc * take, py = fcy / fc * take;
+                            ux += px; uy += py;
+                            fcx -= px * dt; fcy -= py * dt;
+                            if (fcx * fcx + fcy * fcy < 1e-6) fcx = fcy = 0;
+                            u = Math.Sqrt(ux * ux + uy * uy);
+                            if (u > 1) { ux /= u; uy /= u; u = 1; }
+                        }
+                    }
+                    if (u > 0.003)
+                    {
+                        double c = Math.Min(1, u);
                         double ad = Math.Clamp(ms.AntiDeadzone, 0, 95) / 100.0;
                         double outMag = Math.Min(1, ad + (1 - ad) * c);
-                        double ox = ix / mag * outMag, oy = iy / mag * outMag;
+                        double ox = ux / u * outMag, oy = uy / u * outMag;
                         if (ms.Stick == MouseStick.Right)
                         {
                             rx = Math.Clamp(rx + ox, -1, 1);
@@ -675,7 +866,36 @@ public sealed class Engine : IDisposable
                         }
                     }
                 }
-                else { vx = vy = 0; }
+                else { vx = vy = 0; fcx = fcy = 0; mouseVel.Reset(); }
+
+                // Recoil compensation: pull the look stick down while firing (aiming / on foot only).
+                double recoil = Math.Clamp(AppSettings.Instance.RecoilPull, 0, 60) / 100.0;
+                if (active && recoil > 0 && rt > 0.3 && ms.Stick != MouseStick.None &&
+                    (CurrentScenario.Equals("Aiming", StringComparison.OrdinalIgnoreCase) || CurrentScenario.Equals("On Foot", StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (ms.Stick == MouseStick.Right) ry = Math.Clamp(ry - recoil, -1, 1); else ly = Math.Clamp(ly - recoil, -1, 1);
+                }
+
+                // Weapon wheel slot pick: wheel button held for WeaponWheelHoldMs; the look stick (the one the mouse drives)
+                // pointed at the slot from shortly after the press until just after the button is released.
+                int ws = _wheelSlot;
+                if (ws >= 0)
+                {
+                    long el = tick - Volatile.Read(ref _wheelStart);
+                    int hold = Math.Clamp(AppSettings.Instance.WeaponWheelHoldMs, 300, 2000);
+                    if (!active || el >= hold + WheelStickAfterMs) Interlocked.CompareExchange(ref _wheelSlot, -1, ws);
+                    else
+                    {
+                        var wheelBtn = p.SchemeId == GtaLayoutId.LeftHanded ? PadTarget.RB : PadTarget.LB;
+                        if (el < hold) btnMask |= 1u << (int)wheelBtn;
+                        if (el >= Math.Max(WheelStickMinMs, hold - WheelStickLeadMs))
+                        {
+                            double a = WheelSlotDeg[ws] * Math.PI / 180;
+                            if (p.Mouse.Stick == MouseStick.Left) { lx = Math.Sin(a); ly = Math.Cos(a); }
+                            else { rx = Math.Sin(a); ry = Math.Cos(a); }
+                        }
+                    }
+                }
 
                 Submit(btnMask, lt, rt, lx, ly, rx, ry);
             }
@@ -684,6 +904,79 @@ public sealed class Engine : IDisposable
         {
             Submit(0, 0, 0, 0, 0, 0, 0);
             Native.timeEndPeriod(1);
+        }
+    }
+
+    internal struct TurnSignals
+    {
+        const int TurnHoldMs = 75;
+        const int StraightHoldMs = 650;
+        const int MinimumSignalMs = 2200;
+        const int TapMs = 90;
+        const int ReleaseGapMs = 50;
+        const uint Left = 1u << (int)PadTarget.DLeft;
+        const uint Right = 1u << (int)PadTarget.DRight;
+        const uint DPad = Left | Right | (1u << (int)PadTarget.DUp) | (1u << (int)PadTarget.DDown);
+
+        int _direction;
+        int _signalled;
+        int _activeSignal;
+        long _directionSince;
+        long _earliestCancel;
+        long _tapUntil;
+        uint _tap;
+
+        internal uint Step(long tick, double steering, uint buttons)
+        {
+            int direction = steering <= -0.5 ? -1 : steering >= 0.5 ? 1 : 0;
+            if (_direction == 0 && tick - _directionSince >= StraightHoldMs)
+                _signalled = 0;
+            if (direction != _direction)
+            {
+                _direction = direction;
+                _directionSince = tick;
+            }
+
+            long held = tick - _directionSince;
+            if ((buttons & DPad) != 0)
+            {
+                if (direction != 0) _signalled = direction;
+                if ((buttons & (Left | Right)) != 0 || tick < _tapUntil)
+                    _activeSignal = 0;
+                _tapUntil = tick;
+                return 0;
+            }
+
+            if (tick < _tapUntil) return _tap;
+            if (_tapUntil != 0 && tick < _tapUntil + ReleaseGapMs) return 0;
+
+            bool newTurn = direction != 0 && direction != _signalled && held >= TurnHoldMs;
+            if (_activeSignal != 0)
+            {
+                bool oppositeTurn = newTurn && direction != _activeSignal;
+                bool straightAgain = direction == 0 && held >= StraightHoldMs && tick >= _earliestCancel;
+                if (!oppositeTurn && !straightAgain) return 0;
+                int previous = _activeSignal;
+                _activeSignal = 0;
+                return Tap(tick, previous);
+            }
+
+            if (newTurn)
+            {
+                _signalled = direction;
+                _activeSignal = direction;
+                _earliestCancel = tick + MinimumSignalMs;
+                return Tap(tick, direction);
+            }
+
+            return 0;
+        }
+
+        uint Tap(long tick, int direction)
+        {
+            _tap = direction < 0 ? Left : Right;
+            _tapUntil = tick + TapMs;
+            return _tap;
         }
     }
 
@@ -703,6 +996,11 @@ public sealed class Engine : IDisposable
         _ovCodes = codes; _ovBinds = binds; _ovScenario = scenario;
         return codes;
     }
+
+    /// <summary>Mouse counts (pixels of raw movement) for a full stick deflection while the stick-hold key is held.</summary>
+    const double StickHoldCounts = 150;
+
+    static double MoveToward(double cur, double target, double step) => cur < target ? Math.Min(target, cur + step) : Math.Max(target, cur - step);
 
     static void Circle(ref double x, ref double y)
     {
@@ -836,8 +1134,9 @@ public sealed class Engine : IDisposable
             catch { }
         }
         ForegroundProcess = name;
-        bool ok = p == null || !p.OnlyWhenProcessFocused || p.Processes.Count == 0 ||
-                  p.Processes.Any(x => string.Equals(x.Trim(), name, StringComparison.OrdinalIgnoreCase));
+        // Remapping is always active while locked, whatever app is in front (the old "only when a game app is
+        // focused" option was removed; saved profiles that had it on are ignored).
+        bool ok = true;
         if (ok != ProcessOk)
         {
             ProcessOk = ok;
