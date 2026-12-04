@@ -297,6 +297,8 @@ public class MacAppSettings
 {
     public string GitHubRepo { get; set; } = "FaZeBuns/re-B.U.N.S";
     public bool AutoCheckUpdates { get; set; } = true;
+    public bool PlayIntroMusic { get; set; } = true;
+    public bool ShowHudNotifications { get; set; } = true;
     public bool HasCompletedInitialSetup { get; set; }
     public string LastSelectedProfile { get; set; } = "";
 
@@ -763,6 +765,7 @@ public class MacMainWindow : Window
 
     static void PlayMacIntroSound()
     {
+        if (!MacAppSettings.Instance.PlayIntroMusic) return;
         try
         {
             string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "re-B.U.N.S");
@@ -1204,10 +1207,83 @@ public class MacMainWindow : Window
         _expWin.Show(this);
     }
 
+    Window _toastWin;
+    TextBlock _toastText;
+    Border _toastPill;
+    DispatcherTimer _toastTimer;
+    bool _toastInit, _lastToastRunning, _lastToastLocked;
+    string _lastToastScenario = "On Foot";
+
+    void ShowMacToast(string message, string accentHex)
+    {
+        if (!MacAppSettings.Instance.ShowHudNotifications) return;
+        try
+        {
+            if (_toastWin == null)
+            {
+                _toastText = new TextBlock { FontSize = 15, FontWeight = FontWeight.ExtraBold, Foreground = Brushes.White };
+                _toastPill = new Border
+                {
+                    Background = new SolidColorBrush(Color.Parse("#E61E0D28")),
+                    BorderThickness = new Thickness(1.6),
+                    CornerRadius = new CornerRadius(20),
+                    Padding = new Thickness(18, 9, 18, 9),
+                    Child = _toastText
+                };
+                _toastWin = new Window
+                {
+                    SystemDecorations = SystemDecorations.None,
+                    TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent },
+                    Background = Brushes.Transparent,
+                    Topmost = true,
+                    ShowInTaskbar = false,
+                    CanResize = false,
+                    SizeToContent = SizeToContent.WidthAndHeight,
+                    Content = _toastPill
+                };
+                _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(7) };
+                _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); _toastWin?.Hide(); };
+            }
+            _toastText.Text = message;
+            _toastPill.BorderBrush = new SolidColorBrush(Color.Parse(accentHex));
+            _toastWin.Show();
+            var screen = Screens.Primary;
+            if (screen != null)
+            {
+                double w = _toastWin.Bounds.Width > 0 ? _toastWin.Bounds.Width : 280;
+                _toastWin.Position = new PixelPoint((int)(screen.Bounds.X + (screen.Bounds.Width - w) / 2), screen.Bounds.Y + 24);
+            }
+            _toastTimer.Stop();
+            _toastTimer.Start();
+        }
+        catch { }
+    }
+
     void UpdateStatus()
     {
         _startBtn.Content = _engine.Running ? "■  STOP VIRTUAL PAD" : "▶  START VIRTUAL PAD";
         _startBtn.Background = new SolidColorBrush(Color.Parse(_engine.Running ? "#9A2842" : "#1E8A5A"));
         _statusText.Text = !_engine.Running ? "STOPPED" : (_engine.Locked ? $"LOCKED · {_engine.CurrentScenario.ToUpperInvariant()} (⌘ = Unlock)" : "UNLOCKED · Press ⌘ to Lock");
+
+        if (!_toastInit)
+        {
+            _toastInit = true;
+            _lastToastRunning = _engine.Running;
+            _lastToastLocked = _engine.Locked;
+            _lastToastScenario = _engine.CurrentScenario ?? "On Foot";
+        }
+        else
+        {
+            string sc = _engine.CurrentScenario ?? "On Foot";
+            if (_lastToastRunning && !_engine.Running)
+                ShowMacToast("VIRTUAL PAD STOPPED", "#FF6B8A");
+            else if (_engine.Running && _lastToastLocked != _engine.Locked)
+                ShowMacToast(_engine.Locked ? $"VIRTUAL PAD LOCKED · {sc.ToUpperInvariant()}" : "VIRTUAL PAD UNLOCKED", _engine.Locked ? "#3DDC97" : "#FFC857");
+            else if (_engine.Running && !string.Equals(_lastToastScenario, sc, StringComparison.OrdinalIgnoreCase))
+                ShowMacToast($"SCENARIO · {sc.ToUpperInvariant()}", "#00E5FF");
+            _lastToastRunning = _engine.Running;
+            _lastToastLocked = _engine.Locked;
+            _lastToastScenario = sc;
+        }
     }
 }

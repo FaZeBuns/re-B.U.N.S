@@ -112,6 +112,13 @@ public static class InputNames
 {
     public const int WheelUp = 0x1001, WheelDown = 0x1002, Max = 0x1100;
 
+    public static bool SameKey(string a, string b)
+    {
+        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+        int ca = ToCode(a);
+        return ca > 0 && ca == ToCode(b);
+    }
+
     static readonly Dictionary<string, int> NameToCode = new(StringComparer.OrdinalIgnoreCase)
     {
         ["Mouse1"] = 1, ["Mouse2"] = 2, ["Mouse3"] = 4, ["Mouse4"] = 5, ["Mouse5"] = 6,

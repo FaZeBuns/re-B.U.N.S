@@ -16,6 +16,8 @@ public class AppSettings
     public string GitHubRepo { get; set; } = DefaultGitHubRepo;
     public string GitHubToken { get; set; } = "";
     public bool AutoCheckUpdates { get; set; } = true;
+    public bool PlayIntroMusic { get; set; } = true;
+    public bool ShowHudNotifications { get; set; } = true;
     public bool HasCompletedInitialSetup { get; set; } = false;
     public bool HasCompletedLanguageSetup { get; set; } = false;
     public string Language { get; set; } = "en";

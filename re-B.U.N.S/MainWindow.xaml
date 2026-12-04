@@ -50,6 +50,11 @@
                         </Border>
                         <Button x:Name="DriverBtn" Content="✓ ViGEmBus Ready" Click="DriverBtn_Click" FontSize="11.5" Padding="8,4" Margin="0,2,6,2"/>
                         <Button x:Name="UpdateBtn" Content="⟳ Check Updates" Click="UpdateBtn_Click" FontSize="11.5" Padding="8,4" Margin="0,2,6,2"/>
+                        <Border x:Name="MusicToggleBtn" Width="30" Height="30" CornerRadius="15" Background="#1E8A5A" BorderBrush="#3DDC97" BorderThickness="1.5"
+                                Margin="0,2,6,2" VerticalAlignment="Center" Cursor="Hand" MouseLeftButtonDown="MusicToggle_Click"
+                                ToolTip="Intro Music: ON (Click to Mute)">
+                            <TextBlock Text="♫" FontSize="15" FontWeight="ExtraBold" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
                         <ComboBox x:Name="LanguageCombo" SelectionChanged="LanguageCombo_SelectionChanged" Width="125" Margin="0,2,6,2" VerticalAlignment="Center" FontSize="11" FontWeight="Bold" ToolTip="Select Language"/>
                         <Border x:Name="StatusPill" CornerRadius="4" Padding="10,5" Background="#3B1D47" BorderBrush="#754A84" BorderThickness="1" Margin="0,2,6,2" VerticalAlignment="Center">
                             <TextBlock x:Name="StatusText" Text="STOPPED" Foreground="White" FontWeight="Bold" FontSize="11.5"/>

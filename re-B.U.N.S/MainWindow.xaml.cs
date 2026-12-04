@@ -47,6 +47,9 @@ public partial class MainWindow : Window
 
     System.Windows.Forms.NotifyIcon _tray;
     MediaPlayer _introPlayer;
+    ToastNotificationWindow _toast;
+    bool _notifInit, _lastNotifRunning, _lastNotifLocked;
+    string _lastNotifScenario = "On Foot";
     static readonly Brush DarkBtnFill = new SolidColorBrush(Color.FromRgb(0x22, 0x22, 0x2B));
     static readonly Brush DarkInk = new SolidColorBrush(Color.FromRgb(0x1A, 0x0C, 0x24));
     static readonly Brush WhiteGrad = new LinearGradientBrush(Colors.White, Color.FromRgb(0xDF, 0xCE, 0xE8), 0);
@@ -95,6 +98,7 @@ public partial class MainWindow : Window
         SetupTray();
         RefreshDriverBadge();
         UpdateHoldViewButtons();
+        UpdateMusicButtonVisual();
         ApplyLanguage();
         UpdateStatus();
 
@@ -266,8 +270,41 @@ public partial class MainWindow : Window
         Footer.Text = string.Join("   ·   ", parts);
     }
 
+    void MusicToggle_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        AppSettings.Instance.PlayIntroMusic = !AppSettings.Instance.PlayIntroMusic;
+        AppSettings.Instance.Save();
+        if (!AppSettings.Instance.PlayIntroMusic)
+        {
+            try { _introPlayer?.Stop(); } catch { }
+        }
+        UpdateMusicButtonVisual();
+        BuildSettings();
+    }
+
+    void UpdateMusicButtonVisual()
+    {
+        if (MusicToggleBtn == null) return;
+        bool on = AppSettings.Instance.PlayIntroMusic;
+        MusicToggleBtn.Background = new SolidColorBrush(on ? Color.FromRgb(0x1E, 0x8A, 0x5A) : Color.FromRgb(0x9A, 0x28, 0x42));
+        MusicToggleBtn.BorderBrush = new SolidColorBrush(on ? Color.FromRgb(0x3D, 0xDC, 0x97) : Color.FromRgb(0xFF, 0x6B, 0x8A));
+        MusicToggleBtn.ToolTip = on ? "Intro Music: ON (Click to turn OFF)" : "Intro Music: OFF (Click to turn ON)";
+    }
+
+    void ShowHudToast(string title, string subtitle, Color accent)
+    {
+        if (!AppSettings.Instance.ShowHudNotifications) return;
+        try
+        {
+            _toast ??= new ToastNotificationWindow();
+            _toast.ShowToast(title, subtitle, accent, _engine.LockedMonitorBounds);
+        }
+        catch { }
+    }
+
     void PlayIntroSound()
     {
+        if (!AppSettings.Instance.PlayIntroMusic) return;
         try
         {
             string dir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "re-B.U.N.S");
@@ -2075,7 +2112,20 @@ public partial class MainWindow : Window
         AddSliderStep(cg, "Recoil compensation (% of full stick)", 0, 40, gs.RecoilPull, v => GsSet(() => gs.RecoilPull = v), 1);
 
         Card(sp, "SETUP", out var cq);
-        var qsBtn = new Button { Content = "Run quick setup again…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 3, 10, 3) };
+        AddCheck(cq, "Show top-center HUD notification popup on Lock/Unlock & Scenario switch (7s)", gs.ShowHudNotifications, v =>
+        {
+            gs.ShowHudNotifications = v;
+            gs.Save();
+            if (v) ShowHudToast("HUD NOTIFICATIONS ENABLED", "Top-center status popups are ON", Color.FromRgb(0x3D, 0xDC, 0x97));
+        });
+        AddCheck(cq, "Play intro music on app launch (♫ button in top bar)", gs.PlayIntroMusic, v =>
+        {
+            gs.PlayIntroMusic = v;
+            gs.Save();
+            if (!v) { try { _introPlayer?.Stop(); } catch { } }
+            UpdateMusicButtonVisual();
+        });
+        var qsBtn = new Button { Content = "Run quick setup again…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 6, 0, 0) };
         qsBtn.Click += (_, _) => ShowQuickSetup();
         cq.Children.Add(qsBtn);
 
@@ -2550,6 +2600,42 @@ public partial class MainWindow : Window
         StatusText.Text = text;
         StatusPill.Background = new SolidColorBrush(c);
         if (_tray != null) _tray.Text = ("re-B.U.N.S – " + text)[..Math.Min(63, ("re-B.U.N.S – " + text).Length)];
+
+        // Top-center 7-second HUD notification on Lock/Unlock, Scenario switch (F1-F6 / auto), or Stop
+        if (!_notifInit)
+        {
+            _notifInit = true;
+            _lastNotifRunning = _engine.Running;
+            _lastNotifLocked = _engine.Locked;
+            _lastNotifScenario = _engine.CurrentScenario ?? "On Foot";
+        }
+        else
+        {
+            string curSc = _engine.CurrentScenario ?? "On Foot";
+            if (_lastNotifRunning && !_engine.Running)
+            {
+                ShowHudToast("VIRTUAL PAD STOPPED", "Controller disconnected", Color.FromRgb(0xFF, 0x6B, 0x8A));
+            }
+            else if (_engine.Running && _lastNotifLocked != _engine.Locked)
+            {
+                if (_engine.Locked)
+                    ShowHudToast("VIRTUAL PAD LOCKED", $"Scenario: {curSc.ToUpperInvariant()}", Color.FromRgb(0x3D, 0xDC, 0x97));
+                else
+                    ShowHudToast("VIRTUAL PAD UNLOCKED", "Cursor free · Press Lock key to resume", Color.FromRgb(0xFF, 0xC8, 0x57));
+            }
+            else if (_engine.Running && !string.Equals(_lastNotifScenario, curSc, StringComparison.OrdinalIgnoreCase))
+            {
+                Color scColor = curSc.Contains("Vehicle", StringComparison.OrdinalIgnoreCase)
+                    ? Color.FromRgb(0xF6, 0x87, 0xB3)
+                    : curSc.Equals("On Foot", StringComparison.OrdinalIgnoreCase)
+                        ? Color.FromRgb(0x00, 0xE5, 0xFF)
+                        : Color.FromRgb(0xFF, 0xC8, 0x57);
+                ShowHudToast($"SCENARIO · {curSc.ToUpperInvariant()}", _engine.Locked ? "Active" : "Unlocked", scColor);
+            }
+            _lastNotifRunning = _engine.Running;
+            _lastNotifLocked = _engine.Locked;
+            _lastNotifScenario = curSc;
+        }
     }
 
     void Live()
@@ -2648,6 +2734,7 @@ public partial class MainWindow : Window
     {
         SyncProfile();
         ShutdownPromptOverlay();
+        try { _toast?.Close(); } catch { }
         _engine.Dispose();
         try
         {
