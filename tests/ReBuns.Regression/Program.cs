@@ -18,7 +18,7 @@ List<BindingCheck.Issue> Issues(params Binding[] bindings) =>
     BindingCheck.Run(new Profile { Bindings = bindings.ToList() });
 
 Check("Default update repository", () =>
-    Require(new AppSettings().GitHubRepo == "OGShotz/re-B.U.N.S"));
+    Require(new AppSettings().GitHubRepo == "FaZeBuns/re-B.U.N.S"));
 Check("Old update source migrates", () =>
     Require(AppSettings.ResolveUpdateRepository("  fazebuns/re-B.U.N.S  ") == AppSettings.DefaultGitHubRepo));
 Check("Empty update source uses default", () =>

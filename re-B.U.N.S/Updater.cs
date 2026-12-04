@@ -12,7 +12,7 @@ namespace ReBuns;
 
 public class AppSettings
 {
-    public const string DefaultGitHubRepo = "OGShotz/re-B.U.N.S";
+    public const string DefaultGitHubRepo = "FaZeBuns/re-B.U.N.S";
     public string GitHubRepo { get; set; } = DefaultGitHubRepo;
     public string GitHubToken { get; set; } = "";
     public bool AutoCheckUpdates { get; set; } = true;
