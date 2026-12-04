@@ -37,21 +37,10 @@
 
 ## 📸 Preview & In-Game Showcase
 
-<p align="center">
-  <img src="assets/showcase/1.png" alt="re-B.U.N.S App UI" width="840" />
-</p>
-
-<p align="center">
-  <img src="assets/showcase/1.gif" alt="re-B.U.N.S Gameplay Demo 1" width="415" />
-  &nbsp;
-  <img src="assets/showcase/2.gif" alt="re-B.U.N.S Gameplay Demo 2" width="415" />
-</p>
-
-<p align="center">
-  <img src="assets/showcase/3.gif" alt="re-B.U.N.S Gameplay Demo 3" width="415" />
-  &nbsp;
-  <img src="assets/showcase/4.gif" alt="re-B.U.N.S Gameplay Demo 4" width="415" />
-</p>
+| | |
+| :---: | :---: |
+| ![re-B.U.N.S Showcase 1](assets/showcase/1.gif) | ![re-B.U.N.S Showcase 2](assets/showcase/2.gif) |
+| ![re-B.U.N.S Showcase 3](assets/showcase/3.gif) | ![re-B.U.N.S Showcase 4](assets/showcase/4.gif) |
 
 ---
 
