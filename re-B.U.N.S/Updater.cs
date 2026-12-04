@@ -12,7 +12,8 @@ namespace ReBuns;
 
 public class AppSettings
 {
-    public string GitHubRepo { get; set; } = "FaZeBuns/re-B.U.N.S";
+    public const string DefaultGitHubRepo = "OGShotz/re-B.U.N.S";
+    public string GitHubRepo { get; set; } = DefaultGitHubRepo;
     public string GitHubToken { get; set; } = "";
     public bool AutoCheckUpdates { get; set; } = true;
     public bool HasCompletedInitialSetup { get; set; } = false;
@@ -108,8 +109,7 @@ public class AppSettings
             if (File.Exists(FilePath))
             {
                 var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new AppSettings();
-                if (string.Equals(s.GitHubRepo, "FaZeBuns/re-B.U.N.S", StringComparison.OrdinalIgnoreCase))
-                    s.GitHubRepo = "FaZeBuns/re-B.U.N.S";
+                s.GitHubRepo = ResolveUpdateRepository(s.GitHubRepo);
                 return s;
             }
         }
@@ -128,6 +128,11 @@ public class AppSettings
         }
         catch { }
     }
+
+    // Migrate the old built-in source while preserving explicitly configured forks.
+    public static string ResolveUpdateRepository(string repo) =>
+        string.IsNullOrWhiteSpace(repo) || string.Equals(repo.Trim(), "FaZeBuns/re-B.U.N.S", StringComparison.OrdinalIgnoreCase)
+            ? DefaultGitHubRepo : repo.Trim();
 }
 
 public class ReleaseInfo
@@ -193,9 +198,7 @@ public static class Updater
     {
         try
         {
-            string repo = AppSettings.Instance.GitHubRepo;
-            if (string.IsNullOrWhiteSpace(repo) || repo.Equals("FaZeBuns/re-B.U.N.S", StringComparison.OrdinalIgnoreCase))
-                repo = "FaZeBuns/re-B.U.N.S";
+            string repo = AppSettings.ResolveUpdateRepository(AppSettings.Instance.GitHubRepo);
 
             using var http = CreateClient();
             var resp = await http.GetAsync($"https://api.github.com/repos/{repo}/releases/latest");
