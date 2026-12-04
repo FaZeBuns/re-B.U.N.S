@@ -658,6 +658,7 @@ public sealed class Engine : IDisposable
         double hx = 0, hy = 0; bool holding = false; // stick-hold position (unit circle)
         double fcx = 0, fcy = 0;                      // flick carry: turn owed beyond full stick (stick-units x ms)
         double steerX = 0, gasRt = 0;                 // eased steering / gas for the driving-feel settings
+        var turnSignals = new TurnSignals();
         long nextProcCheck = 0;
         try
         {
@@ -772,6 +773,10 @@ public sealed class Engine : IDisposable
                     // Driving feel: ease the steering and the gas in land / water vehicles (instant when the settings are 0).
                     var ds = AppSettings.Instance;
                     bool driving = CurrentScenario.Equals("Land / Water Vehicles", StringComparison.OrdinalIgnoreCase);
+                    if (driving && ds.AutoTurnSignals)
+                        btnMask |= turnSignals.Step(tick, p.SchemeId == GtaLayoutId.LeftHanded ? rx : lx, btnMask);
+                    else
+                        turnSignals = default;
                     double dtc = Math.Min(dt, 50);
                     if (driving && (ds.SteerRampMs > 0 || ds.SteerCenterMs > 0))
                     {
@@ -788,7 +793,7 @@ public sealed class Engine : IDisposable
                     Circle(ref lx, ref ly);
                     Circle(ref rx, ref ry);
                 }
-                else { steerX = 0; gasRt = 0; }
+                else { steerX = 0; gasRt = 0; turnSignals = default; }
 
                 int dx = Interlocked.Exchange(ref _accX, 0), dy = Interlocked.Exchange(ref _accY, 0);
                 var ms = p.Mouse;
@@ -899,6 +904,51 @@ public sealed class Engine : IDisposable
         {
             Submit(0, 0, 0, 0, 0, 0, 0);
             Native.timeEndPeriod(1);
+        }
+    }
+
+    internal struct TurnSignals
+    {
+        const int TurnHoldMs = 170;
+        const int StraightHoldMs = 120;
+        const int TapMs = 90;
+        const uint Left = 1u << (int)PadTarget.DLeft;
+        const uint Right = 1u << (int)PadTarget.DRight;
+        const uint DPad = Left | Right | (1u << (int)PadTarget.DUp) | (1u << (int)PadTarget.DDown);
+
+        int _direction;
+        int _signalled;
+        long _directionSince;
+        long _tapUntil;
+        uint _tap;
+
+        internal uint Step(long tick, double steering, uint buttons)
+        {
+            int direction = steering <= -0.5 ? -1 : steering >= 0.5 ? 1 : 0;
+            if (_direction == 0 && tick - _directionSince >= StraightHoldMs)
+                _signalled = 0;
+            if (direction != _direction)
+            {
+                _direction = direction;
+                _directionSince = tick;
+            }
+
+            long held = tick - _directionSince;
+            if ((buttons & DPad) != 0)
+            {
+                if (direction != 0) _signalled = direction;
+                _tapUntil = 0;
+                return 0;
+            }
+
+            if (direction != 0 && direction != _signalled && held >= TurnHoldMs)
+            {
+                _signalled = direction;
+                _tap = direction < 0 ? Left : Right;
+                _tapUntil = tick + TapMs;
+            }
+
+            return tick < _tapUntil ? _tap : 0;
         }
     }
 

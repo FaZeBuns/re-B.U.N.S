@@ -50,6 +50,7 @@ public class AppSettings
     public double LabelStiffness { get; set; } = 13;   // spring stiffness x100: higher = tracks closer, shakes more
     public bool StreamSharpenEnhanced { get; set; } = true; // edge-aware (AMD CAS, WebGL) sharpening instead of the simple filter; costs about one frame of delay
     // Driving feel (land / water vehicles): 0 = off (keys are instant, like before)
+    public bool AutoTurnSignals { get; set; }
     public double SteerRampMs { get; set; } = 0;     // time for A/D to reach full lock
     public double SteerCenterMs { get; set; } = 0;   // time to ease back to straight when no steering key is held
     public double ThrottleRampMs { get; set; } = 0;  // time for the gas key to reach full throttle

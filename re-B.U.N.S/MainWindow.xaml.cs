@@ -2067,6 +2067,7 @@ public partial class MainWindow : Window
         AddSliderStep(cd, "Steering ramp (ms from straight to full lock)", 0, 1000, gs.SteerRampMs, v => GsSet(() => gs.SteerRampMs = v), 10);
         AddSliderStep(cd, "Steering auto-centre (ms to ease back to straight when no steering key is held)", 0, 1000, gs.SteerCenterMs, v => GsSet(() => gs.SteerCenterMs = v), 10);
         AddSliderStep(cd, "Gas ramp (ms from 0 to full throttle)", 0, 1500, gs.ThrottleRampMs, v => GsSet(() => gs.ThrottleRampMs = v), 10);
+        AddCheck(cd, "Automatic turn signals while steering", gs.AutoTurnSignals, v => GsSet(() => gs.AutoTurnSignals = v));
         AddSliderStep(cd, "Tap length (ms) - how long a 'tap' binding presses the controller button (handbrake taps, short drifts)", 20, 600, gs.TapPulseMs, v => GsSet(() => gs.TapPulseMs = v), 5);
 
         Card(sp, "GUN FEEL", out var cg);

@@ -114,4 +114,39 @@ Check("Old prompt text settings no longer enter the app", () =>
     foreach (var key in new[] { "OverlayReadText", "OverlayDetectByText", "PromptWords" })
         Require(!saved.RootElement.TryGetProperty(key, out _));
 });
+Check("Automatic turn signals ignore corrections and tap once per sustained turn", () =>
+{
+    const uint left = 1u << (int)PadTarget.DLeft;
+    const uint right = 1u << (int)PadTarget.DRight;
+    var signals = new Engine.TurnSignals();
+    Require(signals.Step(0, -1, 0) == 0);
+    Require(signals.Step(169, -1, 0) == 0);
+    Require(signals.Step(169, 0, 0) == 0);
+    Require(signals.Step(200, -1, 0) == 0);
+    Require(signals.Step(370, -1, 0) == left);
+    Require(signals.Step(459, -1, 0) == left);
+    Require(signals.Step(460, -1, 0) == 0);
+    Require(signals.Step(500, 0, 0) == 0);
+    Require(signals.Step(550, -1, 0) == 0);
+    Require(signals.Step(800, -1, 0) == 0);
+    Require(signals.Step(850, 0, 0) == 0);
+    Require(signals.Step(970, -1, 0) == 0);
+    Require(signals.Step(1140, -1, 0) == left);
+    Require(signals.Step(1300, 1, 0) == 0);
+    Require(signals.Step(1470, 1, 0) == right);
+});
+Check("Manual D-pad input takes priority over automatic turn signals", () =>
+{
+    const uint up = 1u << (int)PadTarget.DUp;
+    const uint right = 1u << (int)PadTarget.DRight;
+    var signals = new Engine.TurnSignals();
+    Require(signals.Step(0, -1, 0) == 0);
+    Require(signals.Step(170, -1, up) == 0);
+    Require(signals.Step(171, -1, 0) == 0);
+    Require(signals.Step(200, 1, 0) == 0);
+    Require(signals.Step(370, 1, 0) == right);
+    Require(signals.Step(380, 1, up) == 0);
+    Require(signals.Step(381, 1, 0) == 0);
+    Require(!new AppSettings().AutoTurnSignals);
+});
 Console.WriteLine($"{passed} regression checks passed.");
