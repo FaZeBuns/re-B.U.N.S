@@ -87,7 +87,7 @@ public sealed class DesktopDup : IDisposable
     /// duplication is temporarily lost (the caller keeps its previous result).
     /// <paramref name="stamp"/>: Stopwatch timestamp of when the frame was presented.
     /// </summary>
-    public bool Grab(Drw.Rectangle area, Cv.Mat grayOut, int waitMs, out long stamp)
+    public bool Grab(Drw.Rectangle area, Cv.Mat grayOut, int waitMs, out long stamp, Cv.Mat bgraOut = null)
     {
         stamp = _lastStamp;
         area = Drw.Rectangle.Intersect(area, new Drw.Rectangle(0, 0, Bounds.Width, Bounds.Height));
@@ -155,6 +155,7 @@ public sealed class DesktopDup : IDisposable
         {
             using var src = Cv.Mat.FromPixelData(area.Height, area.Width, Cv.MatType.CV_8UC4, map.DataPointer, (long)map.RowPitch);
             Cv.Cv2.CvtColor(src, grayOut, Cv.ColorConversionCodes.BGRA2GRAY);
+            if (bgraOut != null) src.CopyTo(bgraOut);
         }
         finally { _ctx.Unmap(_staging, 0); }
         return true;

@@ -212,13 +212,13 @@ public sealed class WindowCapture : IDisposable
     /// newerThan &gt;= 0: first waits up to <paramref name="waitMs"/> for a frame newer than that FrameId and returns false
     /// if none arrives. The area is clipped to the frame. <paramref name="frameId"/>/<paramref name="stamp"/>: the frame used.
     /// </summary>
-    public bool Grab(Drw.Rectangle area, Cv.Mat grayOut, long newerThan, int waitMs, out long frameId, out long stamp)
-        => GrabCore(area, grayOut, newerThan, waitMs, out frameId, out stamp, color: false);
+    public bool Grab(Drw.Rectangle area, Cv.Mat grayOut, long newerThan, int waitMs, out long frameId, out long stamp, Cv.Mat bgraOut = null)
+        => GrabCore(area, grayOut, newerThan, waitMs, out frameId, out stamp, bgraOut);
 
     /// <summary>Like Grab, but copies <paramref name="area"/> of the latest frame as BGRA (small HUD reads).</summary>
-    public bool GrabBgra(Drw.Rectangle area, Cv.Mat bgraOut) => GrabCore(area, bgraOut, -1, 0, out _, out _, color: true);
+    public bool GrabBgra(Drw.Rectangle area, Cv.Mat bgraOut) => GrabCore(area, null, -1, 0, out _, out _, bgraOut);
 
-    bool GrabCore(Drw.Rectangle area, Cv.Mat grayOut, long newerThan, int waitMs, out long frameId, out long stamp, bool color)
+    bool GrabCore(Drw.Rectangle area, Cv.Mat grayOut, long newerThan, int waitMs, out long frameId, out long stamp, Cv.Mat bgraOut)
     {
         lock (_lock)
         {
@@ -248,8 +248,8 @@ public sealed class WindowCapture : IDisposable
             try
             {
                 using var src = Cv.Mat.FromPixelData(area.Height, area.Width, Cv.MatType.CV_8UC4, map.DataPointer, (long)map.RowPitch);
-                if (color) src.CopyTo(grayOut);
-                else Cv.Cv2.CvtColor(src, grayOut, Cv.ColorConversionCodes.BGRA2GRAY);
+                if (grayOut != null) Cv.Cv2.CvtColor(src, grayOut, Cv.ColorConversionCodes.BGRA2GRAY);
+                if (bgraOut != null) src.CopyTo(bgraOut);
             }
             finally { _ctx.Unmap(_staging, 0); }
             return true;

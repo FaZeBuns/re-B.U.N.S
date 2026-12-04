@@ -364,6 +364,7 @@ public sealed class PromptDetector : IDisposable
         public PromptIcon Icon;
         public Cv.Mat Full;      // grayscale, as taught
         public Cv.Mat Mask;      // 255 = icon pixel, 0 = transparent (from the PNG's alpha); null = whole crop
+        public bool Red;        // A taught red prompt can match another red prompt.
         public Cv.Mat Scaled;    // scaled for the current target height (and the 0.5 scan scale)
         public Cv.Mat ScaledMask;
         public Cv.Mat Result = new();
@@ -522,12 +523,16 @@ public sealed class PromptDetector : IDisposable
         Cv.Cv2.CvtColor(small, bgra, Cv.ColorConversionCodes.GRAY2BGRA);
         var data = new byte[bgra.Width * bgra.Height * 4];
         Marshal.Copy(bgra.Data, data, 0, data.Length);
+        using var smallColor = new Cv.Mat();
+        Cv.Cv2.Resize(_scanColor, smallColor, bgra.Size(), 0, 0, Cv.InterpolationFlags.Area);
+        var color = new byte[data.Length];
+        Marshal.Copy(smallColor.Data, color, 0, color.Length);
         _textScanBusy = true;
         int w = bgra.Width, h = bgra.Height;
-        _ = System.Threading.Tasks.Task.Run(() => RunTextScan(data, w, h, sc, stamp));
+        _ = System.Threading.Tasks.Task.Run(() => RunTextScan(data, color, w, h, sc, stamp));
     }
 
-    async System.Threading.Tasks.Task RunTextScan(byte[] data, int w, int h, double sc, long stamp)
+    async System.Threading.Tasks.Task RunTextScan(byte[] data, byte[] color, int w, int h, double sc, long stamp)
     {
         try
         {
@@ -538,6 +543,7 @@ public sealed class PromptDetector : IDisposable
                 System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(data),
                 Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, w, h, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied);
             var res = await _ocr.RecognizeAsync(bmp);
+            using var sourceColor = Cv.Mat.FromPixelData(h, w, Cv.MatType.CV_8UC4, color);
             long now = Environment.TickCount64;
             lock (_sync)
             {
@@ -554,6 +560,8 @@ public sealed class PromptDetector : IDisposable
                     int cx = (int)Math.Round(x0 / sc - ih * 0.75), cy = (int)Math.Round((y0 + y1) / 2 / sc);
                     var rect = new Drw.Rectangle(cx - ih / 2, cy - ih / 2, ih, ih);
                     if (rect.X < 0 || rect.Y < 0) continue;
+                    if (IsRedBadge(sourceColor, new Cv.Rect((int)Math.Round(rect.X * sc), (int)Math.Round(rect.Y * sc),
+                        (int)Math.Round(rect.Width * sc), (int)Math.Round(rect.Height * sc)))) continue;
                     Track existing = null; bool realNear = false;
                     foreach (var t in _tracks)
                     {
@@ -629,6 +637,7 @@ public sealed class PromptDetector : IDisposable
     Drw.Bitmap _bmp;
     Drw.Graphics _gfx;
     readonly Cv.Mat _gray = new(), _small = new(), _bin = new(), _res = new();
+    readonly Cv.Mat _scanColor = new();
     readonly Cv.Mat _kernel = Cv.Cv2.GetStructuringElement(Cv.MorphShapes.Rect, new Cv.Size(5, 5));
     readonly Cv.Mat _kernel3 = Cv.Cv2.GetStructuringElement(Cv.MorphShapes.Rect, new Cv.Size(3, 3));
     readonly Cv.Mat _binOpen = new();
@@ -841,7 +850,7 @@ public sealed class PromptDetector : IDisposable
                 _nextResolve = now + 1000;
             }
             if (_target.Width < 64 || _target.Height < 64) return;
-            if (CaptureFrame(_target)) CheckHud();
+            if (CaptureFrame(_target, color: false)) CheckHud();
         }
         catch (Exception ex) { PromptLog.Write("HUD-only capture failed", ex); }
     }
@@ -916,7 +925,11 @@ public sealed class PromptDetector : IDisposable
                 Cv.Scalar sdm;
                 if (mask != null) Cv.Cv2.MeanStdDev(m, out _, out sdm, mask); else Cv.Cv2.MeanStdDev(m, out _, out sdm);
                 if (sdm.Val0 < 1.0) { m.Dispose(); mask?.Dispose(); continue; } // flat template cannot be matched with normalized correlation
-                list.Add(new Tpl { Icon = icon, Full = m, Mask = mask });
+                list.Add(new Tpl
+                {
+                    Icon = icon, Full = m, Mask = mask,
+                    Red = IsRedBadge(raw, new Cv.Rect(0, 0, raw.Width, raw.Height), ignoreTransparent: true)
+                });
             }
             catch (Exception ex) { PromptLog.Write($"Failed to load icon {icon.File}", ex); }
         }
@@ -950,14 +963,14 @@ public sealed class PromptDetector : IDisposable
         bw >= 0.5 * tpl.Width && bw <= 1.6 * tpl.Width && bh >= 0.5 * tpl.Height && bh <= 1.6 * tpl.Height;
 
     /// <summary>Full game frame of target <paramref name="r"/> into _gray (window capture when running, else GDI). False = no frame.</summary>
-    bool CaptureFrame(Drw.Rectangle r)
+    bool CaptureFrame(Drw.Rectangle r, bool color = true)
     {
         int w = r.Width, h = r.Height;
         var wc = Volatile.Read(ref _wcap);
         if (wc != null && !wc.Closed && wc.FrameId > 0)
         {
             // The target window's own content (other windows and our overlay on top are not in it)
-            if (!wc.Grab(new Drw.Rectangle(0, 0, w, h), _gray, -1, 0, out _, out _)) return false;
+            if (!wc.Grab(new Drw.Rectangle(0, 0, w, h), _gray, -1, 0, out _, out _, color ? _scanColor : null)) return false;
             return _gray.Width == w && _gray.Height == h; // window being resized: the next scan catches up
         }
         if (_bmp == null || _bmp.Width != w || _bmp.Height != h)
@@ -973,6 +986,7 @@ public sealed class PromptDetector : IDisposable
         {
             using var src = Cv.Mat.FromPixelData(h, w, Cv.MatType.CV_8UC4, data.Scan0, data.Stride);
             Cv.Cv2.CvtColor(src, _gray, Cv.ColorConversionCodes.BGRA2GRAY);
+            if (color) src.CopyTo(_scanColor);
         }
         finally { _bmp.UnlockBits(data); }
         return true;
@@ -1178,6 +1192,7 @@ public sealed class PromptDetector : IDisposable
     Drw.Rectangle _dupFor;           // monitor bounds _dup was made for
     long _dupRetryAt;                // TickCount64: don't retry a failed DXGI setup before this
     readonly Cv.Mat _trkGray = new(), _trkSmall = new(), _trkRes = new();
+    readonly Cv.Mat _trackColor = new();
 
     const int MaxUnionArea = 640 * 640; // GDI: grab one area covering all labels when they're this close together
     const int DupMinPeriodMs = 3;       // DXGI / window capture: each grab waits for the next frame; never loop faster than this
@@ -1257,7 +1272,7 @@ public sealed class PromptDetector : IDisposable
             // Window capture: read the area around all labels as soon as the window has a new frame.
             if (_dup != null) FreeFollowCapture();
             if (_wcSeenReset) { _wcSeenReset = false; _wcSeen = -1; }
-            if (!wc.Grab(union, _trkGray, _wcSeen, 25, out long id, out long wstamp)) return true;
+            if (!wc.Grab(union, _trkGray, _wcSeen, 25, out long id, out long wstamp, _trackColor)) return true;
             _wcSeen = id;
             if (_trkGray.Width != union.Width || _trkGray.Height != union.Height) return true;
             lock (_sync) FollowAll(r, union, thrKeep, wstamp);
@@ -1270,7 +1285,7 @@ public sealed class PromptDetector : IDisposable
             // One read of the area around all labels, as soon as the desktop shows a new frame.
             var area = new Drw.Rectangle(r.X + union.X - dup.Bounds.X, r.Y + union.Y - dup.Bounds.Y, union.Width, union.Height);
             bool fresh; long stamp;
-            try { fresh = dup.Grab(area, _trkGray, 25, out stamp); }
+            try { fresh = dup.Grab(area, _trkGray, 25, out stamp, _trackColor); }
             catch (Exception ex)
             {
                 PromptLog.Write("DXGI grab failed; following with GDI grabs", ex);
@@ -1293,7 +1308,7 @@ public sealed class PromptDetector : IDisposable
             foreach (var (tr, roi) in _trkRois)
             {
                 long stamp = GrabGray(r, roi);
-                lock (_sync) if (_target == r && _tracks.Contains(tr)) FollowIcon(tr, roi, _trkGray, thrKeep, Environment.TickCount64, stamp);
+                lock (_sync) if (_target == r && _tracks.Contains(tr)) FollowIcon(tr, roi, _trkGray, default, thrKeep, Environment.TickCount64, stamp);
             }
             lock (_sync)
             {
@@ -1315,7 +1330,7 @@ public sealed class PromptDetector : IDisposable
         {
             if (!_tracks.Contains(tr)) continue; // dropped by a full scan meanwhile
             using var sub = new Cv.Mat(_trkGray, new Cv.Rect(roi.X - union.X, roi.Y - union.Y, roi.Width, roi.Height));
-            FollowIcon(tr, roi, sub, thrKeep, now, stamp);
+            FollowIcon(tr, roi, sub, new Cv.Point(roi.X - union.X, roi.Y - union.Y), thrKeep, now, stamp);
         }
         Prune(now);
         PublishIfChanged(r);
@@ -1371,6 +1386,7 @@ public sealed class PromptDetector : IDisposable
         {
             using var src = Cv.Mat.FromPixelData(area.Height, area.Width, Cv.MatType.CV_8UC4, data.Scan0, data.Stride);
             Cv.Cv2.CvtColor(src, _trkGray, Cv.ColorConversionCodes.BGRA2GRAY);
+            src.CopyTo(_trackColor);
         }
         finally { _trkBmp.UnlockBits(data); }
         return stamp;
@@ -1380,7 +1396,7 @@ public sealed class PromptDetector : IDisposable
     /// Re-find one label's icon in its search window: tries its size and one step either side (prompts on world
     /// objects grow/shrink as you move), refines the peak to sub-pixel, and keeps D-pad labels on real D-pads.
     /// </summary>
-    void FollowIcon(Track tr, Drw.Rectangle roi, Cv.Mat grayRoi, double thrKeep, long now, long stamp)
+    void FollowIcon(Track tr, Drw.Rectangle roi, Cv.Mat grayRoi, Cv.Point colorOffset, double thrKeep, long now, long stamp)
     {
         double bestScore = -1; STpl bestSt = null; double bx = 0, by = 0;
         var sizes = tr.Sizes ?? new[] { tr.S };
@@ -1396,7 +1412,10 @@ public sealed class PromptDetector : IDisposable
             }
             if (img.Width < st.Img.Width || img.Height < st.Img.Height) continue;
             double score = BestMatch(img, st, _trkRes, out Cv.Point loc);
-            if (score <= bestScore) continue;
+            if (score < thrKeep || score <= bestScore) continue;
+            if (tr.Tpl?.Red != true && IsRedBadge(_trackColor, new Cv.Rect(
+                    colorOffset.X + (int)Math.Round(loc.X / k), colorOffset.Y + (int)Math.Round(loc.Y / k),
+                    (int)Math.Round(st.Img.Width / k), (int)Math.Round(st.Img.Height / k)))) continue;
             if (st.FullRes && tr.Tpl != null && IsDpad(tr.Tpl) && LevelDiff(img, loc.X, loc.Y, st, 0) > DpadLevelGate) continue;
             var (sx, sy) = SubPixel(_trkRes, loc);
             bestScore = score; bestSt = st;
@@ -1604,6 +1623,8 @@ public sealed class PromptDetector : IDisposable
                 if (roiR.Width < st.Img.Width || roiR.Height < st.Img.Height) continue;
                 using var roi = new Cv.Mat(_gray, roiR);
                 double v = BestMatch(roi, st, res, out Cv.Point l);
+                var patch = new Cv.Rect(roiR.X + l.X, roiR.Y + l.Y, st.Img.Width, st.Img.Height);
+                if (v >= thr && !t.Red && IsRedBadge(_scanColor, patch)) continue;
                 if (IsDpad(t) && LevelDiff(_gray, roiR.X + l.X, roiR.Y + l.Y, st, 0) > DpadLevelGate) v = 0;
                 var target = t.Icon.Target;
                 if (!per.TryGetValue(target, out var cur) || v > cur.S)
@@ -1628,6 +1649,32 @@ public sealed class PromptDetector : IDisposable
     }
 
     const double WinMargin = 0.05; // the winning button must beat the best different button by this much
+
+    // Compare the centre of the match. A coloured badge beside a white button should
+    // not count against the button, and a white prompt can sit over a red background.
+    internal static unsafe bool IsRedBadge(Cv.Mat color, Cv.Rect box, bool ignoreTransparent = false)
+    {
+        int channels = color.Channels();
+        if (channels is not (3 or 4)) return false;
+        int insetX = box.Width / 5, insetY = box.Height / 5;
+        int left = Math.Max(0, box.X + insetX), right = Math.Min(color.Width, box.Right - insetX);
+        int top = Math.Max(0, box.Y + insetY), bottom = Math.Min(color.Height, box.Bottom - insetY);
+        int pixels = 0, red = 0, light = 0;
+        for (int y = top; y < bottom; y++)
+        {
+            byte* row = (byte*)color.Ptr(y);
+            for (int x = left; x < right; x++)
+            {
+                byte* pixel = row + x * channels;
+                if (ignoreTransparent && channels == 4 && pixel[3] < 128) continue;
+                int b = pixel[0], g = pixel[1], r = pixel[2];
+                pixels++;
+                if (r >= 105 && r - g >= 45 && r - b >= 35) red++;
+                if (r >= 150 && g >= 150 && b >= 150) light++;
+            }
+        }
+        return pixels > 0 && red >= pixels * 0.35 && red > light;
+    }
     const double RawFillMin = 0.58; // raw-mask candidates must fill this much of their box (discs yes, text strokes no; R discs with arrows ~0.6)
     // D-pad icons carry little detail (one white arm on a plain grey cross), so they get extra checks.
     // Tuned on a live 1080p capture of the stream (real D-pads differ from the template by 11-22 levels after
@@ -1849,7 +1896,7 @@ public sealed class PromptDetector : IDisposable
         _wcap = null;
         DisposeBuffers();
         DisposeTemplates(scaledOnly: false);
-        _gray.Dispose(); _small.Dispose(); _bin.Dispose(); _res.Dispose(); _kernel.Dispose(); _kernel3.Dispose(); _binOpen.Dispose();
+        _gray.Dispose(); _scanColor.Dispose(); _trackColor.Dispose(); _small.Dispose(); _bin.Dispose(); _res.Dispose(); _kernel.Dispose(); _kernel3.Dispose(); _binOpen.Dispose();
     }
 }
 
