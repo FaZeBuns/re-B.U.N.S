@@ -909,16 +909,20 @@ public sealed class Engine : IDisposable
 
     internal struct TurnSignals
     {
-        const int TurnHoldMs = 170;
-        const int StraightHoldMs = 120;
+        const int TurnHoldMs = 75;
+        const int StraightHoldMs = 650;
+        const int MinimumSignalMs = 2200;
         const int TapMs = 90;
+        const int ReleaseGapMs = 50;
         const uint Left = 1u << (int)PadTarget.DLeft;
         const uint Right = 1u << (int)PadTarget.DRight;
         const uint DPad = Left | Right | (1u << (int)PadTarget.DUp) | (1u << (int)PadTarget.DDown);
 
         int _direction;
         int _signalled;
+        int _activeSignal;
         long _directionSince;
+        long _earliestCancel;
         long _tapUntil;
         uint _tap;
 
@@ -937,18 +941,42 @@ public sealed class Engine : IDisposable
             if ((buttons & DPad) != 0)
             {
                 if (direction != 0) _signalled = direction;
-                _tapUntil = 0;
+                if ((buttons & (Left | Right)) != 0 || tick < _tapUntil)
+                    _activeSignal = 0;
+                _tapUntil = tick;
                 return 0;
             }
 
-            if (direction != 0 && direction != _signalled && held >= TurnHoldMs)
+            if (tick < _tapUntil) return _tap;
+            if (_tapUntil != 0 && tick < _tapUntil + ReleaseGapMs) return 0;
+
+            bool newTurn = direction != 0 && direction != _signalled && held >= TurnHoldMs;
+            if (_activeSignal != 0)
             {
-                _signalled = direction;
-                _tap = direction < 0 ? Left : Right;
-                _tapUntil = tick + TapMs;
+                bool oppositeTurn = newTurn && direction != _activeSignal;
+                bool straightAgain = direction == 0 && held >= StraightHoldMs && tick >= _earliestCancel;
+                if (!oppositeTurn && !straightAgain) return 0;
+                int previous = _activeSignal;
+                _activeSignal = 0;
+                return Tap(tick, previous);
             }
 
-            return tick < _tapUntil ? _tap : 0;
+            if (newTurn)
+            {
+                _signalled = direction;
+                _activeSignal = direction;
+                _earliestCancel = tick + MinimumSignalMs;
+                return Tap(tick, direction);
+            }
+
+            return 0;
+        }
+
+        uint Tap(long tick, int direction)
+        {
+            _tap = direction < 0 ? Left : Right;
+            _tapUntil = tick + TapMs;
+            return _tap;
         }
     }
 
