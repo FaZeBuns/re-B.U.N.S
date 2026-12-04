@@ -103,4 +103,15 @@ Check("Selected-key filtering understands aliases", () =>
 });
 Check("Engine-ignored bindings do not create false conflicts", () =>
     Require(Issues(Bind("Q", PadTarget.None), Bind("Q", PadTarget.RStickRotate), Bind("Q", PadTarget.A)).Count == 0));
+Check("Old prompt text settings no longer enter the app", () =>
+{
+    const string oldSettings = """
+        {"OverlayEnabled":true,"OverlayReadText":true,"OverlayDetectByText":true,"PromptWords":{"break in":{"X":6,"Y":1}}}
+        """;
+    var settings = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(oldSettings);
+    Require(settings.OverlayEnabled);
+    using var saved = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(settings));
+    foreach (var key in new[] { "OverlayReadText", "OverlayDetectByText", "PromptWords" })
+        Require(!saved.RootElement.TryGetProperty(key, out _));
+});
 Console.WriteLine($"{passed} regression checks passed.");
