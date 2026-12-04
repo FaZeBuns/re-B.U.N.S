@@ -37,10 +37,31 @@
 
 ## 📸 Preview & In-Game Showcase
 
-| | |
-| :---: | :---: |
-| ![re-B.U.N.S Showcase 1](assets/showcase/1.gif) | ![re-B.U.N.S Showcase 2](assets/showcase/2.gif) |
-| ![re-B.U.N.S Showcase 3](assets/showcase/3.gif) | ![re-B.U.N.S Showcase 4](assets/showcase/4.gif) |
+<p align="center">
+  <strong>Full Keyboard to Controller Support</strong><br /><br />
+  <img src="assets/showcase/1.gif" alt="Full Keyboard to Controller Support" width="760" />
+</p>
+
+<br />
+
+<p align="center">
+  <strong>Switch Between PlayStation and Xbox Controllers</strong><br /><br />
+  <img src="assets/showcase/2.gif" alt="Switch Between PlayStation and Xbox Controllers" width="760" />
+</p>
+
+<br />
+
+<p align="center">
+  <strong>Keybind Customization for Mouse and Keyboard Keys</strong><br /><br />
+  <img src="assets/showcase/3.gif" alt="Keybind Customization for Mouse and Keyboard Keys" width="760" />
+</p>
+
+<br />
+
+<p align="center">
+  <strong>Curve Editor and Sensitivity Settings</strong><br /><br />
+  <img src="assets/showcase/4.gif" alt="Curve Editor and Sensitivity Settings" width="760" />
+</p>
 
 ---
 
