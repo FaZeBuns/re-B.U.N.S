@@ -282,7 +282,7 @@ public sealed class MacEngine : IDisposable
         }
     }
 
-    public bool Start()
+    public bool Start(bool startTickThread = true)
     {
         if (Running) return true;
         if (OperatingSystem.IsMacOS() && !IsAccessibilityTrusted())
@@ -295,8 +295,11 @@ public sealed class MacEngine : IDisposable
         _stop = false;
         Running = true;
         SetLocked(true);
-        _tickThread = new Thread(TickLoop) { IsBackground = true, Name = "re-B.U.N.S macOS Output", Priority = ThreadPriority.AboveNormal };
-        _tickThread.Start();
+        if (startTickThread)
+        {
+            _tickThread = new Thread(TickLoop) { IsBackground = true, Name = "re-B.U.N.S macOS Output", Priority = ThreadPriority.AboveNormal };
+            _tickThread.Start();
+        }
         StateChanged?.Invoke();
         return true;
     }

@@ -114,7 +114,7 @@ public static class Program
         using var engine = new MacEngine();
         var rebuns = Profile.CreateGta6Preset(GtaLayoutId.ReBuns);
         engine.SetProfile(rebuns);
-        engine.Start();
+        engine.Start(startTickThread: false);
 
         // Simulate W (Move Forward), Mouse1 (RT Shoot), and Mouse Look (+30, -15)
         engine.SimulateInputForTest(InputNames.ToCode("W"), true, mouseDx: 30, mouseDy: -15);
